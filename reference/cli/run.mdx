@@ -1,0 +1,298 @@
+---
+title: "`artillery run` — run a test"
+description: "Complete CLI reference for the `artillery run` command, including all flags, arguments, and usage examples."
+---
+
+`artillery run` executes a test script and streams real-time metrics to your terminal. It supports local execution, AWS Lambda, and Azure ACI as runtime platforms.
+
+```bash
+artillery run [flags] <script>
+```
+
+## Arguments
+
+<ParamField path="script" type="string" required>
+  Path to the YAML test script to run.
+</ParamField>
+
+## Flags
+
+### Output and reporting
+
+<ParamField query="--output" type="string">
+  Write a JSON report to the specified file or directory. When you provide a directory path, Artillery names the file automatically using a timestamp (e.g., `artillery_report_240101_120000.json`). Upload to [Artillery Cloud](https://app.artillery.io) to visualize and share results.
+
+  Short form: `-o`
+
+  ```bash
+  artillery run --output report.json my-test.yml
+  artillery run -o ./reports/ my-test.yml
+  ```
+</ParamField>
+
+<ParamField query="--quiet" type="boolean">
+  Suppress all console output during the test run. Metrics are not printed to stdout. Useful when running Artillery in CI pipelines where you only need the exit code or output file.
+
+  Short form: `-q`
+
+  ```bash
+  artillery run --quiet --output report.json my-test.yml
+  ```
+</ParamField>
+
+### Target and overrides
+
+<ParamField query="--target" type="string">
+  Override the `target` URL defined in the test script's `config` section. Useful for running the same script against different environments without modifying the file.
+
+  Short form: `-t`
+
+  ```bash
+  artillery run --target https://staging.example.com my-test.yml
+  ```
+</ParamField>
+
+<ParamField query="--config" type="string">
+  Load configuration from a separate YAML file and merge it with the test script. The external config file can define `config` properties such as `phases`, `variables`, and `plugins`.
+
+  Short form: `-c`
+
+  ```bash
+  artillery run --config production.yml my-test.yml
+  ```
+</ParamField>
+
+<ParamField query="--environment" type="string">
+  Activate one of the named environments defined under `config.environments` in the test script. The selected environment's config is merged over the base config.
+
+  Short form: `-e`
+
+  ```bash
+  artillery run --environment staging my-test.yml
+  ```
+</ParamField>
+
+<ParamField query="--variables" type="string">
+  Inject variables into the test run as a JSON object. These are merged with any variables defined in the script.
+
+  Short form: `-v`
+
+  ```bash
+  artillery run --variables '{"apiKey":"abc123","region":"us-east-1"}' my-test.yml
+  ```
+</ParamField>
+
+<ParamField query="--overrides" type="string">
+  Apply arbitrary JSON overrides to the parsed test script object before execution. The value must be a JSON string that is deep-merged into the script. Useful for dynamically changing phases or config values in CI.
+
+  ```bash
+  artillery run --overrides '{"config":{"phases":[{"duration":60,"arrivalRate":10}]}}' my-test.yml
+  ```
+</ParamField>
+
+<ParamField query="--dotenv" type="string">
+  Load environment variables from a `.env`-format file before the test run. Variables loaded this way are available to your test script as `$ENV_VAR_NAME` template expressions.
+
+  Alias: `--env-file`
+
+  ```bash
+  artillery run --dotenv .env.staging my-test.yml
+  ```
+</ParamField>
+
+<ParamField query="--payload" type="string">
+  Specify a CSV file to use as the payload data source. This is a shorthand for defining a single `config.payload` entry and is useful for quick runs without editing the script.
+
+  Short form: `-p`
+
+  ```bash
+  artillery run --payload users.csv my-test.yml
+  ```
+</ParamField>
+
+<ParamField query="--input" type="string">
+  Specify one or more additional input YAML files to merge into the test script. You can pass this flag multiple times.
+
+  Short form: `-i`
+
+  ```bash
+  artillery run -i base-config.yml -i extra-scenarios.yml my-test.yml
+  ```
+</ParamField>
+
+<ParamField query="--scenario-name" type="string">
+  Run only the named scenario from the test script. Scenario names are set with the `name` property in the `scenarios` array.
+
+  ```bash
+  artillery run --scenario-name "checkout flow" my-test.yml
+  ```
+</ParamField>
+
+<ParamField query="--insecure" type="boolean">
+  Allow connections to HTTPS endpoints with self-signed or otherwise invalid TLS certificates. Do not use this flag in production tests.
+
+  Short form: `-k`
+
+  ```bash
+  artillery run --insecure my-test.yml
+  ```
+</ParamField>
+
+### Artillery Cloud
+
+<ParamField query="--record" type="boolean">
+  Record the test run to [Artillery Cloud](https://app.artillery.io). Requires an API key set via `--key` or the `ARTILLERY_CLOUD_API_KEY` environment variable.
+
+  ```bash
+  artillery run --record --key $ARTILLERY_CLOUD_API_KEY my-test.yml
+  ```
+</ParamField>
+
+<ParamField query="--key" type="string">
+  API key for Artillery Cloud. You can also provide this via the `ARTILLERY_CLOUD_API_KEY` environment variable to avoid storing it in shell history.
+
+  ```bash
+  artillery run --record --key <your-api-key> my-test.yml
+  ```
+</ParamField>
+
+<ParamField query="--tags" type="string">
+  Comma-separated list of `key:value` tags to associate with this test run in Artillery Cloud. Tags are useful for filtering and grouping runs in the dashboard. A maximum of 10 tags is supported.
+
+  ```bash
+  artillery run --record --tags "env:staging,team:backend,service:payments" my-test.yml
+  ```
+</ParamField>
+
+<ParamField query="--name" type="string">
+  Display name for the test run in the Artillery Cloud dashboard. Equivalent to setting a `name` tag. Overrides any existing `name` tag.
+
+  ```bash
+  artillery run --record --name "Checkout load test" my-test.yml
+  ```
+</ParamField>
+
+<ParamField query="--note" type="string">
+  Add a free-text annotation or note to the test run. Visible in Artillery Cloud alongside the run results.
+
+  ```bash
+  artillery run --record --note "Post-deploy smoke test after v2.3.1" my-test.yml
+  ```
+</ParamField>
+
+### Platform and distribution
+
+<ParamField query="--platform" type="string" default="local">
+  Runtime platform for the test. Accepted values:
+
+  - `local` — run workers on the local machine (default)
+  - `aws:lambda` — run workers on AWS Lambda
+  - `az:aci` — run workers on Azure Container Instances
+
+  ```bash
+  artillery run --platform aws:lambda my-test.yml
+  ```
+</ParamField>
+
+<ParamField query="--platform-opt" type="string">
+  Set a platform-specific option as a `key=value` pair. Pass this flag multiple times to set multiple options. Available options depend on the selected `--platform`.
+
+  **AWS Lambda options:**
+  - `region` — AWS region (e.g., `eu-west-1`)
+  - `memorySize` — Lambda function memory in MB
+
+  ```bash
+  artillery run \
+    --platform aws:lambda \
+    --platform-opt region=eu-west-1 \
+    --platform-opt memorySize=3008 \
+    my-test.yml
+  ```
+</ParamField>
+
+<ParamField query="--count" type="string" default="1">
+  Number of worker processes to launch. When running locally with `--platform local`, workers are distributed across available CPU cores. When using a cloud platform, this is the number of remote workers to launch.
+
+  ```bash
+  artillery run --count 4 my-test.yml
+  ```
+</ParamField>
+
+<ParamField query="--solo" type="boolean">
+  Create exactly one virtual user regardless of the load phase configuration. Useful for debugging a scenario flow end-to-end without generating real load.
+
+  Short form: `-s`
+
+  ```bash
+  artillery run --solo my-test.yml
+  ```
+</ParamField>
+
+## Exit codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | Test completed successfully |
+| `1` | Test script error or general failure |
+| `7` | Artillery Cloud authentication or connectivity error |
+| `130` | Process interrupted with `SIGINT` (Ctrl+C) |
+| `143` | Process terminated with `SIGTERM` |
+
+If the `ensure` plugin is configured, Artillery will exit with a non-zero code when thresholds are not met.
+
+## Examples
+
+<CodeGroup>
+
+```bash Basic run
+artillery run my-test.yml
+```
+
+```bash Override target and save report
+artillery run \
+  --target https://staging.example.com \
+  --output report.json \
+  my-test.yml
+```
+
+```bash Run against a named environment
+artillery run --environment production my-test.yml
+```
+
+```bash Inject variables at runtime
+artillery run \
+  --variables '{"concurrency":50,"timeout":5000}' \
+  my-test.yml
+```
+
+```bash Record to Artillery Cloud with tags
+artillery run \
+  --record \
+  --key $ARTILLERY_CLOUD_API_KEY \
+  --name "Nightly regression" \
+  --tags "env:prod,team:platform" \
+  my-test.yml
+```
+
+```bash Distributed run on AWS Lambda
+artillery run \
+  --platform aws:lambda \
+  --platform-opt region=us-east-1 \
+  --count 10 \
+  my-test.yml
+```
+
+```bash Debug a single scenario flow
+artillery run --solo --scenario-name "user login" my-test.yml
+```
+
+</CodeGroup>
+
+## Environment variables
+
+| Variable | Description |
+|----------|-------------|
+| `ARTILLERY_CLOUD_API_KEY` | Artillery Cloud API key (alternative to `--key`) |
+| `ARTILLERY_TEST_RUN_ID` | Override the auto-generated test run ID |
+| `WORKERS` | Override the number of workers (alternative to `--count`) |
+| `ARTILLERY_TS_KEEP_BUNDLE` | Set to any value to keep the compiled TypeScript bundle after the run |

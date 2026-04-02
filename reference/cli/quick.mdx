@@ -1,0 +1,157 @@
+---
+title: "`artillery quick` — quick load test"
+description: "Complete CLI reference for `artillery quick`, which runs a simple HTTP or WebSocket load test against a URL without writing a test script."
+---
+
+`artillery quick` lets you run an immediate load test against any HTTP(S) or WebSocket endpoint without writing a test script. It generates a minimal test configuration internally and passes it to `artillery run`.
+
+```bash
+artillery quick [flags] <url>
+```
+
+<Info>
+  `artillery quick` is intended for fast, exploratory testing. For repeatable, configurable load tests, write a test script and use [`artillery run`](/reference/cli/run).
+</Info>
+
+## Arguments
+
+<ParamField path="url" type="string" required>
+  The full URL to send requests to, including protocol. Supported protocols:
+
+  - `http://` and `https://` — sends GET requests
+  - `ws://` and `wss://` — sends WebSocket messages
+
+  The target base URL (`protocol://host`) is extracted automatically from the provided URL. For HTTP tests, the full path is used as the request URL.
+
+  ```bash
+  artillery quick https://example.com/api/health
+  artillery quick wss://echo.websocket.org
+  ```
+</ParamField>
+
+## Flags
+
+<ParamField query="--count" type="string" default="10">
+  Number of virtual users (VUs) to create. All VUs are created within a single 1-second arrival window.
+
+  Short form: `-c`
+
+  ```bash
+  artillery quick --count 50 https://example.com/
+  ```
+</ParamField>
+
+<ParamField query="--num" type="string" default="10">
+  Number of requests or messages each virtual user sends. When greater than 1, the requests are wrapped in a loop.
+
+  Short form: `-n`
+
+  ```bash
+  artillery quick --num 20 https://example.com/api/ping
+  ```
+</ParamField>
+
+<ParamField query="--output" type="string">
+  Write the JSON test report to the specified file path. The report can be uploaded to Artillery Cloud or converted to HTML.
+
+  Short form: `-o`
+
+  ```bash
+  artillery quick --output quick-report.json https://example.com/
+  ```
+</ParamField>
+
+<ParamField query="--insecure" type="boolean">
+  Allow connections to HTTPS or WSS endpoints with self-signed or invalid TLS certificates.
+
+  Short form: `-k`
+
+  ```bash
+  artillery quick --insecure https://localhost:8443/api/health
+  ```
+</ParamField>
+
+<ParamField query="--quiet" type="boolean">
+  Suppress console output during the test run.
+
+  Short form: `-q`
+
+  ```bash
+  artillery quick --quiet --output report.json https://example.com/
+  ```
+</ParamField>
+
+## How it works
+
+When you run `artillery quick`, Artillery builds the following test configuration internally:
+
+```yaml
+config:
+  target: "<protocol>://<host>"
+  phases:
+    - duration: 1
+      arrivalCount: <count>
+
+scenarios:
+  - flow:
+      - get:
+          url: "<full url>"          # HTTP
+      # or
+      - send: "hello from Artillery!" # WebSocket
+```
+
+When `--num` is greater than `1`, the single request is wrapped in a `loop` step:
+
+```yaml
+- loop:
+    - get:
+        url: "<full url>"
+  count: <num>
+```
+
+The generated script is written to a temporary file and passed directly to `artillery run`. Any `--output` or `--quiet` flags you provide are forwarded to `artillery run` as well.
+
+## Examples
+
+<CodeGroup>
+
+```bash Minimal HTTP test
+# 10 VUs, each sending 10 GET requests
+artillery quick https://example.com/api/health
+```
+
+```bash Custom VU and request count
+# 100 VUs, each sending 5 requests
+artillery quick --count 100 --num 5 https://example.com/api/users
+```
+
+```bash Save report to file
+artillery quick \
+  --count 50 \
+  --num 10 \
+  --output ./results/quick-report.json \
+  https://api.example.com/v1/status
+```
+
+```bash WebSocket smoke test
+artillery quick --count 20 wss://echo.websocket.org
+```
+
+```bash Local HTTPS endpoint with self-signed cert
+artillery quick --insecure --count 10 https://localhost:3000/health
+```
+
+```bash Quiet mode for CI use
+artillery quick --quiet --output report.json https://example.com/
+echo "Exit code: $?"
+```
+
+</CodeGroup>
+
+## Limitations
+
+- Only GET requests are supported for HTTP — you cannot configure request headers, body, or authentication.
+- All virtual users are generated within a single 1-second burst (`arrivalCount` phase). You cannot configure ramp-up or sustained load phases.
+- You cannot use plugins, capture variables, or set assertions with `artillery quick`.
+
+For any of these requirements, write a test script and use [`artillery run`](/reference/cli/run).

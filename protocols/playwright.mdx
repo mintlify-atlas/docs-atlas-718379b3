@@ -1,0 +1,433 @@
+---
+title: "Browser load testing with Playwright"
+description: "Run real browser load tests with Artillery and Playwright. Reuse existing Playwright scripts, collect Web Vitals, measure step-level timing, and scale to cloud workers."
+---
+
+Artillery bundles [`artillery-engine-playwright`](https://github.com/artilleryio/artillery/tree/main/packages/artillery-engine-playwright) — no separate installation required. Each virtual user launches a real Chromium browser, navigates your application, and collects performance metrics including Core Web Vitals.
+
+<Note>
+  The Playwright engine is included in Artillery itself. Do **not** install `artillery-engine-playwright` separately.
+</Note>
+
+---
+
+## Getting started
+
+<Steps>
+  <Step title="Install Artillery">
+    Artillery includes the Playwright engine and Playwright itself:
+
+    ```bash
+    npm install -g artillery
+    ```
+
+    If you are using Artillery as a dev dependency:
+
+    ```bash
+    npm install --save-dev artillery
+    ```
+  </Step>
+  <Step title="Write a flow function">
+    Create a JavaScript (or TypeScript) file that exports your browser test as an async function. The function receives a Playwright `page` object as its first argument:
+
+    ```javascript
+    // flows.js
+    async function checkOutDocs(page, userContext, events, test) {
+      await test.step("Go to homepage", async () => {
+        await page.goto("https://www.example.com");
+      });
+
+      await test.step("Click docs link", async () => {
+        await page.getByRole("link", { name: "Docs" }).first().click();
+        await page.waitForURL("**/docs");
+      });
+    }
+
+    module.exports = { checkOutDocs };
+    ```
+  </Step>
+  <Step title="Create your test script">
+    Reference the flow function in a YAML test script:
+
+    ```yaml
+    # browser-load-test.yml
+    config:
+      target: "https://www.example.com"
+      phases:
+        - arrivalRate: 1
+          duration: 10
+      engines:
+        playwright: {}
+      processor: ./flows.js
+
+    scenarios:
+      - name: "check_out_docs"
+        engine: playwright
+        flowFunction: "checkOutDocs"
+    ```
+
+    - `config.engines.playwright` activates the engine (use `{}` for defaults).
+    - `config.processor` points to the file exporting your flow functions.
+    - `flowFunction` is the exported function name Artillery calls for each VU.
+  </Step>
+  <Step title="Run the test">
+    ```bash
+    artillery run browser-load-test.yml
+    ```
+
+    Artillery launches Chromium headlessly for each virtual user and streams browser metrics to your terminal in real time.
+  </Step>
+</Steps>
+
+---
+
+## Engine configuration
+
+Configure the Playwright engine under `config.engines.playwright`:
+
+```yaml
+config:
+  engines:
+    playwright:
+      headless: true                   # default: true
+      defaultNavigationTimeout: 30     # seconds, default: 30
+      defaultTimeout: 30               # seconds, default: 30
+      extendedMetrics: true            # emit DOM/load timing metrics
+      aggregateByName: true            # group metrics by scenario name
+      stripQueryString: false          # strip ?query from metric names
+      normalizeQueryString: true       # normalize query param values (default: true)
+      useSeparateBrowserPerVU: false   # one browser per VU vs shared (default: false)
+```
+
+### Browser launch options
+
+Pass any [Playwright `chromium.launch()` option](https://playwright.dev/docs/api/class-browsertype#browser-type-launch) under `launchOptions`:
+
+```yaml
+config:
+  engines:
+    playwright:
+      launchOptions:
+        headless: false
+        slowMo: 100
+        args:
+          - "--disable-web-security"
+```
+
+<Warning>
+  When running inside a cloud worker (AWS Lambda, Fargate, Azure ACI), Artillery forces `headless: true` regardless of what you set in `launchOptions`.
+</Warning>
+
+### Browser context options
+
+Pass any [Playwright `browser.newContext()` option](https://playwright.dev/docs/api/class-browser#browser-new-context) under `contextOptions`:
+
+```yaml
+config:
+  engines:
+    playwright:
+      contextOptions:
+        locale: "en-US"
+        timezoneId: "America/New_York"
+        viewport:
+          width: 1280
+          height: 720
+        userAgent: "Mozilla/5.0 (compatible; Artillery)"
+```
+
+`config.target` is automatically set as `baseURL` in the context options, so relative URLs in `page.goto()` work without a full URL.
+
+---
+
+## Flow functions
+
+### Signature
+
+Every flow function receives four arguments:
+
+```javascript
+async function myFlow(page, userContext, events, test) {
+  // page        — Playwright Page object
+  // userContext — Artillery virtual user context (read/write vars via userContext.vars)
+  // events      — Artillery event emitter (emit custom metrics)
+  // test        — Artillery test helpers ({ step })
+}
+```
+
+### Using test.step
+
+Wrap logical sections of your flow in `test.step()` calls. Artillery emits a `browser.step.<name>` histogram metric for each step, giving you per-step latency in the report:
+
+```javascript
+async function checkoutFlow(page, userContext, events, test) {
+  await test.step("add_to_cart", async () => {
+    await page.goto("/products/1");
+    await page.getByRole("button", { name: "Add to cart" }).click();
+  });
+
+  await test.step("checkout", async () => {
+    await page.goto("/checkout");
+    await page.fill("#email", userContext.vars.email);
+    await page.getByRole("button", { name: "Place order" }).click();
+    await page.waitForURL("**/confirmation");
+  });
+}
+```
+
+### Reading and writing variables
+
+Variables set in `config.variables` or loaded from a payload CSV are available via `userContext.vars`:
+
+```javascript
+async function myFlow(page, userContext, events, test) {
+  const { username, password } = userContext.vars;
+  await page.goto("/login");
+  await page.fill("#username", username);
+  await page.fill("#password", password);
+  await page.getByRole("button", { name: "Log in" }).click();
+}
+```
+
+### Emitting custom metrics
+
+Use the `events` emitter to track application-level metrics:
+
+```javascript
+async function checkPage(page, userContext, events, test) {
+  const response = await page.goto(userContext.vars.url);
+  if (response.status() !== 200) {
+    events.emit("counter", `user.status_check_failed.${userContext.vars.url}`, 1);
+  } else {
+    events.emit("counter", `user.status_check_ok.${userContext.vars.url}`, 1);
+  }
+}
+```
+
+---
+
+## TypeScript support
+
+You can write your test script and flow functions in TypeScript using Artillery's native TS support:
+
+```typescript
+// browser-load-test.ts
+export const config = {
+  target: "https://www.example.com",
+  phases: [{ arrivalRate: 1, duration: 10 }],
+  engines: {
+    playwright: { trace: true }
+  }
+};
+
+export const scenarios = [
+  {
+    engine: "playwright",
+    name: "check_out_docs",
+    testFunction: async function checkOutDocs(
+      page,
+      userContext,
+      events,
+      test
+    ) {
+      await test.step("Go to homepage", async () => {
+        await page.goto("/");
+      });
+      await test.step("Go to docs", async () => {
+        await page.getByRole("link", { name: "Docs" }).first().click();
+        await page.waitForURL("**/docs");
+      });
+    }
+  }
+];
+```
+
+Run a TypeScript test script directly:
+
+```bash
+artillery run browser-load-test.ts
+```
+
+---
+
+## Reusing existing Playwright tests
+
+If you have existing Playwright tests written for functional testing, you can reuse them as Artillery flow functions with minimal changes:
+
+1. Export the test body as a named async function.
+2. Replace `test("name", async ({ page }) => { ... })` with `async function name(page, userContext, events, test) { ... }`.
+3. Replace Playwright's `test.step()` with the `test.step()` helper Artillery provides (the API is identical).
+
+```javascript
+// Before (Playwright test)
+test("login flow", async ({ page }) => {
+  await page.goto("/login");
+  await page.fill("#email", "user@example.com");
+  await page.click('button[type="submit"]');
+  await expect(page).toHaveURL("/dashboard");
+});
+
+// After (Artillery flow function)
+async function loginFlow(page, userContext, events, test) {
+  await page.goto("/login");
+  await page.fill("#email", userContext.vars.email);
+  await page.click('button[type="submit"]');
+  await page.waitForURL("**/dashboard");
+}
+
+module.exports = { loginFlow };
+```
+
+---
+
+## Running at scale
+
+Because the Playwright engine runs real browsers, it is more resource-intensive than HTTP load testing. Each virtual user requires a browser context and a page. To scale, distribute the test across cloud workers:
+
+```bash
+# Run with 5 parallel workers on AWS Lambda
+artillery run --count 5 browser-load-test.yml --platform aws:lambda
+```
+
+Each worker handles a share of the total virtual users. See the [cloud overview](/cloud/overview) for full setup instructions.
+
+---
+
+## Playwright tracing
+
+Enable Playwright trace recording to capture detailed browser traces for debugging. Traces are recorded selectively to avoid overwhelming storage:
+
+```yaml
+config:
+  engines:
+    playwright:
+      trace: true
+```
+
+Fine-tune tracing behavior:
+
+```yaml
+config:
+  engines:
+    playwright:
+      trace:
+        enabled: true
+        maxTraceRecordings: 100      # maximum traces to save (default: 360)
+        maxConcurrentRecordings: 3   # concurrent VUs that can record (default: 5)
+        recordSuccessfulVUs: false   # discard traces for successful VUs (default: false)
+```
+
+Traces are saved to `/tmp/<testRunId>/` by default. Override with the `PLAYWRIGHT_TRACING_OUTPUT_DIR` environment variable.
+
+---
+
+## Metrics collected
+
+### Web Vitals (always collected)
+
+Artillery injects the [web-vitals](https://github.com/GoogleChrome/web-vitals) library into every page and emits a histogram for each metric per URL:
+
+| Metric | Description |
+|---|---|
+| `browser.page.LCP.<url>` | Largest Contentful Paint |
+| `browser.page.FCP.<url>` | First Contentful Paint |
+| `browser.page.CLS.<url>` | Cumulative Layout Shift |
+| `browser.page.TTFB.<url>` | Time to First Byte |
+| `browser.page.INP.<url>` | Interaction to Next Paint |
+
+### Step timing
+
+| Metric | Description |
+|---|---|
+| `browser.step.<name>` | Latency of each `test.step()` call (ms) |
+
+### Extended metrics (when `extendedMetrics: true`)
+
+| Metric | Description |
+|---|---|
+| `browser.page.dominteractive.<url>` | Time to DOM interactive (ms) |
+| `browser.page.dominteractive` | Aggregate DOM interactive time |
+| `browser.page.domcontentloaded.<url>` | DOMContentLoaded event count per URL |
+| `browser.memory_used_mb` | JS heap memory used (MB) |
+
+### HTTP and browser counters
+
+| Metric | Description |
+|---|---|
+| `browser.http_requests` | Total HTTP requests made by the browser |
+| `browser.page.codes.<status>` | Response count per HTTP status code |
+| `browser.traces_collected` | Number of Playwright traces saved |
+| `browser.traces_discarded` | Number of Playwright traces discarded |
+
+---
+
+## Full example
+
+This example mirrors the [artillery/examples/browser-load-testing-playwright](https://github.com/artilleryio/artillery/tree/main/examples/browser-load-testing-playwright) directory:
+
+<CodeGroup>
+```yaml browser-load-test.yml
+config:
+  target: "https://www.artillery.io"
+  phases:
+    - arrivalRate: 1
+      duration: 10
+  engines:
+    playwright: {}
+  processor: ./flows.js
+
+scenarios:
+  - name: "check_out_core_concepts"
+    engine: playwright
+    flowFunction: "checkOutArtilleryCoreConceptsFlow"
+```
+
+```javascript flows.js
+async function checkOutArtilleryCoreConceptsFlow(
+  page,
+  _userContext,
+  _events,
+  test
+) {
+  await test.step("Go to Artillery", async () => {
+    const requestPromise = page.waitForRequest("https://artillery.io/");
+    await page.goto("https://artillery.io/");
+    await requestPromise;
+  });
+
+  await test.step("Go to docs", async () => {
+    await page.getByRole("link", { name: "Docs" }).first().click();
+    await page.waitForURL("https://www.artillery.io/docs");
+  });
+
+  await test.step("Go to core concepts", async () => {
+    await page
+      .getByRole("link", { name: "Review core concepts" })
+      .click();
+    await page.waitForURL(
+      "https://www.artillery.io/docs/get-started/core-concepts"
+    );
+  });
+}
+
+module.exports = { checkOutArtilleryCoreConceptsFlow };
+```
+</CodeGroup>
+
+---
+
+## What's next
+
+<CardGroup cols={2}>
+  <Card title="Cloud overview" icon="cloud" href="/cloud/overview">
+    Scale browser load tests to hundreds of parallel workers on AWS or Azure.
+  </Card>
+  <Card title="Payloads and variables" icon="database" href="/config/payloads-and-variables">
+    Drive flow functions with CSV data — useful for testing pages at different URLs.
+  </Card>
+  <Card title="Custom metrics" icon="chart-bar" href="/config/custom-metrics">
+    Emit application-level counters and histograms from flow functions.
+  </Card>
+  <Card title="HTTP" icon="globe" href="/protocols/http">
+    Load test APIs alongside browser tests using the HTTP engine.
+  </Card>
+</CardGroup>

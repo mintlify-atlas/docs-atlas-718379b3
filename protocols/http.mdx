@@ -1,0 +1,585 @@
+---
+title: "HTTP"
+description: "Load test HTTP APIs with Artillery. Configure GET, POST, PUT, DELETE, and PATCH requests, set headers, send JSON or form data, capture response values, handle cookies, and more."
+---
+
+Artillery's default engine is HTTP. Any scenario that does not specify an `engine` field uses HTTP automatically. Under the hood, Artillery uses [got](https://github.com/sindresorhus/got) and maintains keep-alive connections for efficiency.
+
+## Minimal example
+
+```yaml
+config:
+  target: "https://api.example.com"
+  phases:
+    - duration: 60
+      arrivalRate: 20
+
+scenarios:
+  - flow:
+      - get:
+          url: "/users"
+```
+
+`config.target` is the base URL. Paths in flow steps are appended to it automatically.
+
+---
+
+## Request methods
+
+<Tabs>
+  <Tab title="GET">
+    ```yaml
+    - get:
+        url: "/products"
+    ```
+
+    Pass query parameters with `qs`:
+
+    ```yaml
+    - get:
+        url: "/search"
+        qs:
+          q: "artillery"
+          page: 1
+    ```
+  </Tab>
+  <Tab title="POST">
+    Send a JSON body with `json`:
+
+    ```yaml
+    - post:
+        url: "/users"
+        json:
+          name: "Alice"
+          email: "alice@example.com"
+    ```
+
+    Send URL-encoded form data with `form`:
+
+    ```yaml
+    - post:
+        url: "/login"
+        form:
+          username: "alice"
+          password: "s3cr3t"
+    ```
+  </Tab>
+  <Tab title="PUT">
+    ```yaml
+    - put:
+        url: "/users/{{ userId }}"
+        json:
+          name: "Alice Updated"
+    ```
+  </Tab>
+  <Tab title="PATCH">
+    ```yaml
+    - patch:
+        url: "/users/{{ userId }}"
+        json:
+          email: "newemail@example.com"
+    ```
+  </Tab>
+  <Tab title="DELETE">
+    ```yaml
+    - delete:
+        url: "/users/{{ userId }}"
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## Setting headers
+
+### Global default headers
+
+Set headers for every request in the test under `config.http.defaults.headers`:
+
+```yaml
+config:
+  target: "https://api.example.com"
+  http:
+    defaults:
+      headers:
+        Authorization: "Bearer {{ token }}"
+        Accept: "application/json"
+```
+
+### Per-request headers
+
+Set headers on a single request with the `headers` key:
+
+```yaml
+- get:
+    url: "/protected"
+    headers:
+      Authorization: "Bearer {{ token }}"
+      x-request-id: "{{ $uuid }}"
+```
+
+Per-request headers are merged with default headers. If the same header is set in both places, the per-request value takes precedence.
+
+---
+
+## JSON body
+
+Use `json` to send a JSON-serialized body. Artillery sets `Content-Type: application/json` automatically:
+
+```yaml
+- post:
+    url: "/orders"
+    json:
+      productId: "{{ productId }}"
+      quantity: 2
+      notes: "Leave at door"
+```
+
+You can also reference variables and use [template expressions](/config/payloads-and-variables) inside `json` values.
+
+---
+
+## Form data and file uploads
+
+### URL-encoded form
+
+Use `form` to send `application/x-www-form-urlencoded` data:
+
+```yaml
+- post:
+    url: "/subscribe"
+    form:
+      email: "{{ email }}"
+      plan: "pro"
+```
+
+### Multipart form data (file uploads)
+
+Use `formData` to send `multipart/form-data`, which supports file uploads:
+
+```yaml
+config:
+  variables:
+    filename:
+      - "invoice.pdf"
+      - "receipt.png"
+
+scenarios:
+  - flow:
+      - post:
+          url: "/upload"
+          formData:
+            document:
+              fromFile: "./files/{{ filename }}"
+```
+
+The `fromFile` path is resolved relative to the test script file. To include a Content-Type hint for the uploaded file:
+
+```yaml
+formData:
+  photo:
+    fromFile: "./images/avatar.jpg"
+    contentType: "image/jpeg"
+```
+
+If you need to set `Content-Length` for the upload (some servers require it), add `setContentLengthHeader: true`:
+
+```yaml
+- post:
+    url: "/upload"
+    formData:
+      document:
+        fromFile: "./files/report.pdf"
+    setContentLengthHeader: true
+```
+
+---
+
+## Response capture
+
+Use `capture` to extract values from a response and store them as variables for later steps.
+
+### Capture a JSON field
+
+```yaml
+- post:
+    url: "/users"
+    json:
+      name: "Alice"
+    capture:
+      json: "$.id"
+      as: "userId"
+
+- get:
+    url: "/users/{{ userId }}"
+```
+
+`json` uses JSONPath syntax. `as` names the variable in the virtual user's context.
+
+### Capture with a regular expression
+
+```yaml
+- get:
+    url: "/token"
+    capture:
+      regexp: "token=([A-Za-z0-9]+)"
+      group: 1
+      as: "csrfToken"
+```
+
+### Capture a response header
+
+```yaml
+- post:
+    url: "/sessions"
+    capture:
+      header: "x-session-id"
+      as: "sessionId"
+```
+
+### Capture multiple values
+
+You can list several `capture` entries as an array:
+
+```yaml
+- post:
+    url: "/checkout"
+    json:
+      cartId: "{{ cartId }}"
+    capture:
+      - json: "$.orderId"
+        as: "orderId"
+      - json: "$.totalAmount"
+        as: "totalAmount"
+      - header: "x-request-id"
+        as: "requestId"
+```
+
+### Strict capture mode
+
+By default, Artillery treats a capture failure (the path was not found in the response) as a test error and stops the scenario. To allow a capture to be optional, set `strict: false`:
+
+```yaml
+capture:
+  json: "$.optionalField"
+  as: "maybeValue"
+  strict: false
+```
+
+---
+
+## Response matching
+
+Use `match` to assert that a response value equals an expected value. A failed match counts as an error:
+
+```yaml
+- get:
+    url: "/status"
+    match:
+      json: "$.status"
+      value: "ok"
+```
+
+Match against a header value:
+
+```yaml
+- get:
+    url: "/health"
+    match:
+      header: "content-type"
+      value: "application/json; charset=utf-8"
+```
+
+---
+
+## Cookie handling
+
+Artillery manages cookies automatically using a per-virtual-user cookie jar. When a response includes a `Set-Cookie` header, the cookie is stored and sent on subsequent requests to the same domain — no configuration needed.
+
+### Setting cookies manually
+
+Set request cookies on a per-request basis with the `cookie` key:
+
+```yaml
+- post:
+    url: "/set-state"
+    cookie:
+      state: "online"
+      theme: "dark"
+```
+
+### Global default cookies
+
+Set cookies that apply to every request for a virtual user under `config.http.defaults.cookie`:
+
+```yaml
+config:
+  http:
+    defaults:
+      cookie:
+        session_pref: "compact"
+```
+
+### Full cookie lifecycle example
+
+```yaml
+config:
+  target: "http://localhost:3000"
+  phases:
+    - duration: 60
+      arrivalRate: 10
+
+scenarios:
+  - name: "login_and_use_session"
+    flow:
+      - post:
+          url: "/login"
+          json:
+            email: "{{ email }}"
+            password: "test-password-123"
+      # The session cookie set by /login is automatically sent here:
+      - get:
+          url: "/account"
+          match:
+            json: "$.user.email"
+            value: "{{ email }}"
+```
+
+---
+
+## Following redirects
+
+Artillery follows redirects by default. To disable redirect following for a specific request:
+
+```yaml
+- get:
+    url: "/old-endpoint"
+    followRedirect: false
+```
+
+---
+
+## Timeouts
+
+The default request timeout is 10 seconds. Override it globally:
+
+```yaml
+config:
+  http:
+    timeout: 30
+```
+
+Or override it per-request:
+
+```yaml
+- get:
+    url: "/slow-report"
+    timeout: 60
+```
+
+Timeout values are in seconds.
+
+---
+
+## Connection pool
+
+By default, each virtual user gets its own connection pool with a single socket. To share a fixed-size pool across all virtual users, set `config.http.pool`:
+
+```yaml
+config:
+  http:
+    pool: 10
+```
+
+This limits the total number of concurrent open sockets to 10 across all virtual users.
+
+---
+
+## Authentication
+
+### Basic authentication
+
+Provide `auth` with `user` and `pass` on a per-request basis:
+
+```yaml
+- get:
+    url: "/admin/users"
+    auth:
+      user: "admin"
+      pass: "{{ adminPassword }}"
+```
+
+### Bearer token
+
+Set the `Authorization` header directly, either as a default or per-request:
+
+```yaml
+config:
+  http:
+    defaults:
+      headers:
+        Authorization: "Bearer {{ bearerToken }}"
+```
+
+---
+
+## HTTP/2
+
+Enable HTTP/2 for a test:
+
+```yaml
+config:
+  http:
+    http2: true
+```
+
+<Note>
+  Both the client and server must support HTTP/2. Artillery falls back to HTTP/1.1 if the server does not negotiate HTTP/2.
+</Note>
+
+---
+
+## Proxy support
+
+Set the `HTTP_PROXY` or `HTTPS_PROXY` environment variables before running Artillery to route requests through a proxy:
+
+```bash
+HTTP_PROXY=http://proxy.example.com:8080 artillery run my-test.yml
+```
+
+---
+
+## Distributed tracing
+
+Artillery can inject [W3C `traceparent`](https://www.w3.org/TR/trace-context/) headers to correlate load test traffic in your observability tooling:
+
+```yaml
+config:
+  http:
+    distributedTracing: true
+```
+
+Fine-tune sampling and the trace ID prefix:
+
+```yaml
+config:
+  http:
+    distributedTracing:
+      enabled: true
+      sampled: true
+      traceIdPrefix: "a9"
+```
+
+---
+
+## Extended HTTP metrics
+
+To collect DNS, TCP, TLS, and total timing breakdowns alongside the standard `http.response_time` metric:
+
+```yaml
+config:
+  http:
+    extendedMetrics: true
+```
+
+This emits `http.dns`, `http.tcp`, `http.tls`, and `http.total` histograms for every request.
+
+---
+
+## GraphQL
+
+GraphQL APIs are standard HTTP POST endpoints. Use the `json` key to send the query and variables:
+
+```yaml
+config:
+  target: "http://localhost:4000"
+  phases:
+    - duration: 60
+      arrivalRate: 10
+
+scenarios:
+  - name: "graphql_crud"
+    flow:
+      - post:
+          url: "/"
+          json:
+            query: |
+              mutation CreateUserMutation($input: UserInput) {
+                createUser(input: $input) {
+                  id
+                }
+              }
+            variables:
+              input:
+                username: "{{ $randomString() }}"
+                email: "user-{{ $randomString() }}@example.com"
+          capture:
+            json: "$.data.createUser.id"
+            as: "userId"
+
+      - post:
+          url: "/"
+          json:
+            query: |
+              query UserQuery($id: ID!) {
+                user(id: $id) {
+                  username
+                  email
+                }
+              }
+            variables:
+              userId: "{{ userId }}"
+```
+
+---
+
+## Custom request lifecycle hooks
+
+Use `beforeRequest` and `afterResponse` to run custom JavaScript before a request is sent or after a response arrives. Hook functions receive the request params, response, user context, and event emitter.
+
+```yaml
+config:
+  processor: "./hooks.js"
+
+scenarios:
+  - flow:
+      - get:
+          url: "/"
+          beforeRequest: "setCustomHeader"
+          afterResponse: "logStatusCode"
+```
+
+```javascript
+// hooks.js
+function setCustomHeader(requestParams, context, ee, next) {
+  requestParams.headers["x-correlation-id"] = context.vars.$uuid;
+  return next();
+}
+
+async function logStatusCode(requestParams, response, context, ee) {
+  console.log(`${requestParams.url} → ${response.statusCode}`);
+}
+
+module.exports = { setCustomHeader, logStatusCode };
+```
+
+`beforeRequest` functions can be `async` or callback-style. `afterResponse` functions receive `(requestParams, response, context, ee, next)` for callback style, or `(requestParams, response, context, ee)` for async style.
+
+---
+
+## What's next
+
+<CardGroup cols={2}>
+  <Card title="Payloads and variables" icon="database" href="/config/payloads-and-variables">
+    Parameterize requests with data from CSV files and built-in functions.
+  </Card>
+  <Card title="Plugins: expect" icon="check-circle" href="/plugins/expect">
+    Assert on response status codes and body content within your load test.
+  </Card>
+  <Card title="Custom metrics" icon="chart-bar" href="/config/custom-metrics">
+    Emit your own counters, histograms, and gauges from hook functions.
+  </Card>
+  <Card title="WebSocket" icon="bolt" href="/protocols/websocket">
+    Load test WebSocket servers with Artillery's built-in WS engine.
+  </Card>
+</CardGroup>

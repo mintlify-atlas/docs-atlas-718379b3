@@ -1,0 +1,503 @@
+---
+title: "Payloads and variables"
+description: "Use CSV payloads, inline variables, built-in helper functions, and custom JavaScript processors to inject dynamic data into Artillery test scripts."
+---
+
+Hardcoded values in a test script produce unrealistic traffic patterns and can cause caching effects that mask real performance characteristics. Artillery provides several mechanisms for feeding dynamic, varied data into your tests: CSV payloads, inline variables, built-in helper functions, custom JavaScript processors, and the `fake-data` plugin.
+
+---
+
+## Template strings
+
+Artillery uses `{{ variableName }}` template syntax wherever string values appear in a test script — URL paths, request bodies, headers, and log messages.
+
+```yaml
+scenarios:
+  - flow:
+      - get:
+          url: "/users/{{ userId }}"
+          headers:
+            Authorization: "Bearer {{ authToken }}"
+      - log: "Request sent for user {{ userId }}"
+```
+
+Templates are evaluated per VU, just before each step executes. The variable is replaced with its current value in the VU's context. If a variable is not defined, the template renders as an empty string.
+
+You can call built-in helper functions inside templates:
+
+```yaml
+- post:
+    url: "/users"
+    json:
+      username: "user_{{ $randomString(8) }}"
+      age: "{{ $randomNumber(18, 65) }}"
+```
+
+---
+
+## Built-in helper functions
+
+These functions are available in every template without any additional configuration.
+
+| Function | Example | Description |
+|---|---|---|
+| `$randomString(length)` | `{{ $randomString(12) }}` | Random alphanumeric string of the given length. Defaults to 10 characters. |
+| `$randomNumber(min, max)` | `{{ $randomNumber(1, 1000) }}` | Random integer between `min` and `max` (inclusive). |
+| `$uuid` | `{{ $uuid }}` | A UUID v4 unique to this VU for this scenario run. |
+| `$environment` | `{{ $environment }}` | The environment name passed via `--environment`, or `undefined`. |
+| `$processEnvironment` | `{{ $processEnvironment.API_KEY }}` | Access OS environment variables. |
+| `$env` | `{{ $env.API_KEY }}` | Alias for `$processEnvironment`. |
+
+```yaml
+scenarios:
+  - flow:
+      - post:
+          url: "/items"
+          json:
+            id: "{{ $uuid }}"
+            name: "item-{{ $randomString(6) }}"
+            price: "{{ $randomNumber(10, 500) }}"
+          headers:
+            x-api-key: "{{ $env.API_KEY }}"
+```
+
+<Tip>
+  Use `$env` to avoid hardcoding secrets in your test scripts. Set the variable in your shell or `.env` file and reference it with `{{ $env.SECRET_KEY }}`.
+</Tip>
+
+---
+
+## config.variables — inline variables
+
+Define static or list variables directly in the `config` section. Variables are available in all scenarios via template strings.
+
+```yaml
+config:
+  target: "https://api.example.com"
+  variables:
+    defaultRegion: "us-east-1"
+    apiVersion: "v2"
+```
+
+```yaml
+scenarios:
+  - flow:
+      - get:
+          url: "/{{ apiVersion }}/regions/{{ defaultRegion }}/items"
+```
+
+**Random selection from a list**
+
+When a variable's value is an array, Artillery picks one element at random for each VU:
+
+```yaml
+config:
+  variables:
+    itemId:
+      - 101
+      - 202
+      - 303
+      - 404
+```
+
+Each VU gets a different `itemId` value chosen at random from the list.
+
+---
+
+## config.payload — loading data from CSV
+
+`config.payload` reads rows from a CSV file and maps columns to named variables. Each VU receives one row.
+
+```yaml
+config:
+  target: "https://api.example.com"
+  payload:
+    path: "./data/users.csv"
+    fields:
+      - email
+      - password
+```
+
+```csv data/users.csv
+alice@example.com,hunter2
+bob@example.com,correcthorsebattery
+carol@example.com,passw0rd
+```
+
+The fields `email` and `password` are available as template variables in any scenario:
+
+```yaml
+scenarios:
+  - flow:
+      - post:
+          url: "/login"
+          json:
+            email: "{{ email }}"
+            password: "{{ password }}"
+```
+
+### Payload options
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `path` | string | — | Path to the CSV file, relative to the test script. |
+| `fields` | array | — | Column names to assign to each CSV column (left to right). |
+| `skipHeader` | boolean | `false` | Skip the first row. Set to `true` when the CSV has a header row. |
+| `order` | string | `"random"` | Row selection order. `"random"` picks a random row per VU; `"sequence"` reads rows in order, cycling back to the start when exhausted. |
+| `delimiter` | string | `","` | Column delimiter character. |
+| `cast` | boolean | `true` | Convert numeric and boolean strings to native types. Set to `false` to keep all values as strings. |
+| `skipEmptyLines` | boolean | `true` | Skip blank rows in the CSV file. |
+| `loadAll` | boolean | `false` | Load the entire CSV into a single array variable (requires `name`). |
+| `name` | string | — | Variable name to use when `loadAll: true`. |
+
+### Multiple CSV files
+
+Pass an array to load several CSV files simultaneously:
+
+```yaml
+config:
+  payload:
+    - path: "./data/users.csv"
+      fields:
+        - email
+        - password
+      skipHeader: true
+    - path: "./data/products.csv"
+      fields:
+        - productId
+        - sku
+        - price
+```
+
+All fields from all files are merged into the VU's variable context.
+
+### Loading all rows at once
+
+Use `loadAll: true` with `name` to load the entire CSV into a single array. Combined with `loop`, this lets one VU iterate over every row:
+
+```yaml
+config:
+  payload:
+    path: "./data/urls.csv"
+    fields:
+      - url
+    loadAll: true
+    name: "urls"
+
+scenarios:
+  - flow:
+      - loop:
+          - get:
+              url: "{{ $loopElement }}"
+          - think: 1
+        over: "urls"
+```
+
+### Real example: testing a set of URLs
+
+This example from the Artillery source repository tests a list of paths loaded from a CSV:
+
+```yaml website-test.yml
+config:
+  target: http://asciiart.artillery.io:8080
+  phases:
+    - arrivalCount: 300
+      duration: 5min
+  payload:
+    - path: "./csv/urls.csv"
+      fields:
+        - url
+  plugins:
+    ensure:
+      maxErrorRate: 0
+    expect:
+      reportFailuresAsErrors: true
+
+scenarios:
+  - flow:
+      - loop:
+          - get:
+              url: "{{ url }}"
+              expect:
+                statusCode: 200
+          - think: 1
+        count: 100
+```
+
+```csv csv/urls.csv
+/
+/dino
+/pony
+/armadillo
+```
+
+---
+
+## Custom JS functions for data generation
+
+When CSV data isn't flexible enough, write a function in your `processor` module and call it from `beforeScenario`, `beforeRequest`, or a `function` flow step.
+
+<CodeGroup>
+
+```yaml auth-with-token.yml
+config:
+  target: http://asciiart.artillery.io:8080
+  processor: "./helpers.js"
+  phases:
+    - arrivalCount: 10
+      duration: 1
+
+before:
+  flow:
+    - function: "generateSharedToken"
+
+scenarios:
+  - flow:
+      - function: "generateVUToken"
+      - log: "VU id: {{ $uuid }}"
+      - log: "    shared token: {{ sharedToken }}"
+      - log: "    VU token: {{ vuToken }}"
+      - get:
+          headers:
+            x-auth-one: "{{ sharedToken }}"
+            x-auth-two: "{{ vuToken }}"
+          url: "/"
+```
+
+```javascript helpers.js
+module.exports = {
+  generateSharedToken,
+  generateVUToken
+};
+
+// Runs once before the entire test (in the `before` section).
+// Stores a value that all VUs can read.
+function generateSharedToken(context, _events, done) {
+  context.vars.sharedToken = `shared-token-${Date.now()}`;
+  return done();
+}
+
+// Runs once per VU, before its scenario flow begins.
+function generateVUToken(context, _events, done) {
+  context.vars.vuToken = `vu-token-${context.vars.$uuid}-${Date.now()}`;
+  return done();
+}
+```
+
+</CodeGroup>
+
+Functions receive three arguments:
+
+| Argument | Description |
+|---|---|
+| `context` | The VU's context object. Read and write variables via `context.vars`. |
+| `events` | An EventEmitter for emitting custom metrics (see [Custom metrics](/config/custom-metrics)). |
+| `done` | Callback to call when the function is complete. Omit this parameter and return a Promise to use async/await instead. |
+
+### Async functions
+
+You can use async functions without a `done` callback:
+
+```javascript processor.js
+module.exports = { fetchToken };
+
+async function fetchToken(context, _events) {
+  const response = await fetch('https://auth.example.com/token', {
+    method: 'POST',
+    body: JSON.stringify({ clientId: process.env.CLIENT_ID }),
+    headers: { 'Content-Type': 'application/json' }
+  });
+  const data = await response.json();
+  context.vars.token = data.access_token;
+}
+```
+
+### Setting variables from beforeRequest
+
+`beforeRequest` hooks fire before every individual HTTP request. Use them to refresh short-lived tokens or generate per-request signatures:
+
+```yaml
+scenarios:
+  - name: "refresh_auth_token"
+    beforeRequest: "refreshTokenIfNeeded"
+    flow:
+      - get:
+          url: "/dino"
+          headers:
+            x-auth-token: "{{ authToken }}"
+      - think: 10
+      - get:
+          url: "/armadillo"
+          headers:
+            x-auth-token: "{{ authToken }}"
+```
+
+```javascript refresh.mjs
+export async function refreshTokenIfNeeded(requestParams, context, _ee, next) {
+  const now = Date.now();
+  const tokenAge = now - (context.vars.tokenIssuedAt || 0);
+
+  if (tokenAge > 5000) {
+    // Token older than 5 seconds — refresh it
+    context.vars.authToken = await getNewToken();
+    context.vars.tokenIssuedAt = now;
+  }
+
+  return next();
+}
+
+async function getNewToken() {
+  // ... call your auth service
+  return `tok-${Date.now()}`;
+}
+```
+
+---
+
+## Redis as a data source
+
+When running distributed tests, CSV rows can be served to multiple workers concurrently, meaning the same row may be used by more than one VU. For test data that must be unique per VU — for example, user credentials — use Redis as a shared queue.
+
+<CodeGroup>
+
+```yaml scenario.yml
+config:
+  target: "https://api.example.com"
+  phases:
+    - duration: 10
+      arrivalRate: 10
+      name: "Phase 1"
+  processor: "./processor.js"
+
+scenarios:
+  - beforeScenario: getUser
+    flow:
+      - log: "Username: {{ username }} | Password: {{ password }}"
+      - post:
+          url: "/login"
+          json:
+            username: "{{ username }}"
+            password: "{{ password }}"
+```
+
+```javascript processor.js
+const { Redis } = require('@upstash/redis');
+
+const redis = new Redis({
+  url: process.env.UPSTASH_REDIS_URL,
+  token: process.env.UPSTASH_REDIS_TOKEN
+});
+
+// Called once per VU. Pops a unique user record from the Redis list.
+async function getUser(context, _events) {
+  const res = await redis.lpop('users', 1);
+
+  if (res.length === 0) {
+    throw new Error('No users found in Redis');
+  }
+
+  context.vars.username = res[0].username;
+  context.vars.password = res[0].password;
+}
+
+module.exports = { getUser };
+```
+
+</CodeGroup>
+
+<Info>
+  Seed your Redis list before running the test with a separate script. A Redis `lpop` is atomic — each call removes and returns exactly one item — so each VU gets a unique record even when running across multiple distributed workers.
+</Info>
+
+---
+
+## artillery-plugin-fake-data
+
+The `artillery-plugin-fake-data` plugin adds a suite of data-generation functions to the VU context. It wraps the [`@ngneat/falso`](https://github.com/ngneat/falso) library and exposes every `rand*` function as a template helper.
+
+Install it:
+
+```bash
+npm install -g artillery-plugin-fake-data
+```
+
+Enable it in your test script:
+
+```yaml
+config:
+  target: "https://api.example.com"
+  plugins:
+    fake-data: {}
+  phases:
+    - duration: 60
+      arrivalRate: 10
+
+scenarios:
+  - flow:
+      - post:
+          url: "/users"
+          json:
+            firstName: "{{ $randFirstName() }}"
+            lastName: "{{ $randLastName() }}"
+            email: "{{ $randEmail() }}"
+            city: "{{ $randCity() }}"
+            country: "{{ $randCountry() }}"
+            phone: "{{ $randPhoneNumber() }}"
+```
+
+All `falso` functions that take a single optional argument are available prefixed with `$`. Some useful ones:
+
+| Template | Description |
+|---|---|
+| `$randFirstName()` | Random first name |
+| `$randLastName()` | Random last name |
+| `$randEmail()` | Random email address |
+| `$randCity()` | Random city name |
+| `$randCountry()` | Random country name |
+| `$randPhoneNumber()` | Random phone number |
+| `$randUuid()` | Random UUID |
+| `$randUrl()` | Random URL |
+| `$randJobTitle()` | Random job title |
+| `$randWord()` | Random word |
+| `$randParagraph()` | Random paragraph of text |
+
+Pass a configuration object to customise individual generators:
+
+```yaml
+config:
+  plugins:
+    fake-data:
+      randPhoneNumber:
+        countryCode: "US"
+```
+
+---
+
+## Variable resolution order
+
+When a VU begins a scenario, Artillery resolves variables in the following order. Later sources override earlier ones:
+
+1. Built-in context variables (`$uuid`, `$environment`, `$env`, etc.)
+2. `config.variables` — inline variables from the test script.
+3. `config.payload` — values from CSV rows.
+4. Values written by `beforeScenario` hooks into `context.vars`.
+5. Values captured mid-flow with `capture`.
+
+---
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Scenarios and phases" icon="chart-line" href="/config/scenarios-and-phases">
+    Model realistic workloads with phases, weights, loops, and hooks.
+  </Card>
+  <Card title="Custom metrics" icon="gauge" href="/config/custom-metrics">
+    Emit counters and histograms from processor functions during the test.
+  </Card>
+  <Card title="Plugins overview" icon="plug" href="/plugins/overview">
+    Extend Artillery with expect, ensure, publish-metrics, and more.
+  </Card>
+  <Card title="HTTP protocol reference" icon="globe" href="/protocols/http">
+    Request bodies, authentication, headers, and captures for HTTP tests.
+  </Card>
+</CardGroup>

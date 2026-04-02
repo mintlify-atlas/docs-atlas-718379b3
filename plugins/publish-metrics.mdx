@@ -1,0 +1,373 @@
+---
+title: "Publish metrics"
+description: "Stream Artillery test metrics to Datadog, New Relic, Honeycomb, Prometheus, CloudWatch, Splunk, Dynatrace, Mixpanel, and more."
+---
+
+The `publish-metrics` plugin exports Artillery test metrics to external monitoring and observability platforms in real time. Metrics are streamed as the test runs — you don't have to wait for the test to finish before you can see results in your dashboards.
+
+The plugin is bundled with Artillery and requires no separate installation.
+
+## Enable the plugin
+
+`publish-metrics` accepts a **list** of reporter configurations under `config.plugins.publish-metrics`. Each entry has a `type` field that selects the destination.
+
+```yaml artillery.yml
+config:
+  target: "https://api.example.com"
+  plugins:
+    publish-metrics:
+      - type: datadog
+        apiKey: "{{ $processEnvironment.DD_API_KEY }}"
+        tags:
+          - "env:staging"
+          - "service:checkout"
+```
+
+You can include multiple entries to send metrics to more than one destination simultaneously.
+
+---
+
+## Metric names
+
+Artillery emits three categories of metrics, all of which `publish-metrics` forwards:
+
+| Category | Examples |
+|----------|---------|
+| Counters | `vusers.created`, `vusers.completed`, `http.codes.200`, `errors.ECONNREFUSED` |
+| Rates | `http.request_rate` |
+| Summaries | `http.response_time` (published as `http.response_time.p50`, `http.response_time.p95`, `http.response_time.p99`, etc.) |
+
+Summary percentiles available: `min`, `max`, `count`, `p50`, `median`, `p75`, `p90`, `p95`, `p99`, `p999`.
+
+---
+
+## Destinations
+
+<Tabs>
+  <Tab title="Datadog">
+
+### Datadog via HTTP API
+
+Provide an API key to send metrics directly to the Datadog HTTP API. Metrics are sent with a `artillery.` prefix by default.
+
+```yaml
+config:
+  plugins:
+    publish-metrics:
+      - type: datadog
+        apiKey: "{{ $processEnvironment.DD_API_KEY }}"
+        appKey: "{{ $processEnvironment.DD_APP_KEY }}"   # optional
+        prefix: "artillery."
+        tags:
+          - "env:production"
+          - "region:us-east-1"
+```
+
+### Datadog via DogStatsD agent
+
+If you run a Datadog agent locally or in a sidecar, omit `apiKey` to use UDP/StatsD:
+
+```yaml
+config:
+  plugins:
+    publish-metrics:
+      - type: datadog
+        host: "127.0.0.1"
+        port: 8125
+        prefix: "artillery."
+        tags:
+          - "env:staging"
+```
+
+### Filtering metrics
+
+Use `includeOnly` to send only a subset of metrics, or `excluded` to block specific ones:
+
+```yaml
+config:
+  plugins:
+    publish-metrics:
+      - type: datadog
+        apiKey: "{{ $processEnvironment.DD_API_KEY }}"
+        includeOnly:
+          - "http.response_time"
+          - "http.codes"
+        # -- or --
+        excluded:
+          - "plugins.metrics-by-endpoint"
+```
+
+### Datadog events
+
+By default, the plugin sends a Datadog event when the test starts and when it finishes. Disable this with:
+
+```yaml
+event:
+  send: false
+```
+
+  </Tab>
+  <Tab title="New Relic">
+
+### New Relic
+
+Provide your New Relic license key. Metrics and traces are sent via OpenTelemetry.
+
+```yaml
+config:
+  plugins:
+    publish-metrics:
+      - type: newrelic
+        licenseKey: "{{ $processEnvironment.NEW_RELIC_LICENSE_KEY }}"
+        region: "us"   # "us" (default) or "eu"
+```
+
+To also export distributed traces:
+
+```yaml
+config:
+  plugins:
+    publish-metrics:
+      - type: newrelic
+        licenseKey: "{{ $processEnvironment.NEW_RELIC_LICENSE_KEY }}"
+        traces:
+          serviceName: "checkout-api"
+          sampleRate: 0.1   # sample 10% of requests
+```
+
+  </Tab>
+  <Tab title="Honeycomb">
+
+### Honeycomb
+
+Provide your Honeycomb ingest API key. Trace data is sent via OpenTelemetry.
+
+```yaml
+config:
+  plugins:
+    publish-metrics:
+      - type: honeycomb
+        apiKey: "{{ $processEnvironment.HONEYCOMB_API_KEY }}"
+        dataset: "artillery-load-tests"
+        traces:
+          serviceName: "checkout-api"
+          sampleRate: 1   # send all spans
+```
+
+  </Tab>
+  <Tab title="Dynatrace">
+
+### Dynatrace
+
+Provide your Dynatrace environment URL and an API token with the `openTelemetryTrace.ingest` scope.
+
+```yaml
+config:
+  plugins:
+    publish-metrics:
+      - type: dynatrace
+        envUrl: "https://abc12345.live.dynatrace.com"
+        apiToken: "{{ $processEnvironment.DT_API_TOKEN }}"
+        traces:
+          serviceName: "checkout-api"
+          attributes:
+            - "team:platform"
+```
+
+  </Tab>
+  <Tab title="Splunk">
+
+### Splunk
+
+The Splunk reporter sends metrics to Splunk via its HTTP Event Collector (HEC).
+
+```yaml
+config:
+  plugins:
+    publish-metrics:
+      - type: splunk
+        token: "{{ $processEnvironment.SPLUNK_HEC_TOKEN }}"
+        index: "artillery"
+        endpoint: "https://splunk.example.com:8088"
+```
+
+  </Tab>
+  <Tab title="CloudWatch">
+
+### AWS CloudWatch
+
+The CloudWatch reporter uses OpenTelemetry to export metrics and traces to CloudWatch. AWS credentials are read from the standard credential chain (environment variables, instance profile, etc.).
+
+```yaml
+config:
+  plugins:
+    publish-metrics:
+      - type: cloudwatch
+        region: "us-east-1"
+        traces:
+          serviceName: "checkout-api"
+```
+
+  </Tab>
+  <Tab title="Prometheus">
+
+### Prometheus via Pushgateway
+
+Artillery pushes metrics to a [Prometheus Pushgateway](https://prometheus.io/docs/instrumenting/pushing/). The Pushgateway must be reachable from the machine running Artillery.
+
+```yaml
+config:
+  plugins:
+    publish-metrics:
+      - type: prometheus
+        pushgateway: "http://prometheus-pushgateway.example.com:9091"
+        tags:
+          - "env:staging"
+        prefix: "artillery"
+```
+
+Artillery creates three Prometheus metric families:
+
+| Prometheus metric | Mapped from |
+|-------------------|------------|
+| `artillery_counters{metric="..."}` | Artillery counters |
+| `artillery_rates{metric="..."}` | Artillery rates |
+| `artillery_summaries{metric="..."}` | Artillery summaries (percentiles) |
+
+Dot-separated metric names are converted to underscores, e.g. `http.response_time.p95` becomes `http_response_time_p95`.
+
+For HTTPS pushgateways with a custom CA certificate:
+
+```yaml
+- type: prometheus
+  pushgateway: "https://pushgateway.internal:9091"
+  ca: "/etc/ssl/certs/internal-ca.pem"
+```
+
+  </Tab>
+  <Tab title="OpenTelemetry">
+
+### OpenTelemetry (generic)
+
+Use `type: open-telemetry` to send to any OTLP-compatible backend (Grafana Tempo, Jaeger, etc.).
+
+```yaml
+config:
+  plugins:
+    publish-metrics:
+      - type: open-telemetry
+        metrics:
+          exporter: "otlp-http"
+          endpoint: "http://otel-collector.example.com:4318"
+        traces:
+          exporter: "otlp-grpc"
+          endpoint: "http://otel-collector.example.com:4317"
+          serviceName: "checkout-api"
+          headers:
+            Authorization: "Bearer {{ $processEnvironment.OTEL_TOKEN }}"
+```
+
+Supported exporters for both metrics and traces:
+
+| Exporter | Protocol |
+|----------|----------|
+| `otlp-http` | OTLP/HTTP |
+| `otlp-proto` | OTLP/Protobuf over HTTP |
+| `otlp-grpc` | OTLP/gRPC |
+
+For traces only, `zipkin` is also supported.
+
+  </Tab>
+  <Tab title="Mixpanel">
+
+### Mixpanel
+
+Send test events to Mixpanel for analysis alongside product analytics.
+
+```yaml
+config:
+  plugins:
+    publish-metrics:
+      - type: mixpanel
+        token: "{{ $processEnvironment.MIXPANEL_TOKEN }}"
+```
+
+  </Tab>
+  <Tab title="StatsD / InfluxDB">
+
+### StatsD
+
+Send metrics to any StatsD-compatible server:
+
+```yaml
+config:
+  plugins:
+    publish-metrics:
+      - type: statsd
+        host: "statsd.example.com"
+        port: 8125
+        prefix: "artillery."
+```
+
+### InfluxDB via Telegraf
+
+Use `type: influxdb-statsd` to send metrics via Telegraf's StatsD input plugin (enables Telegraf tag support):
+
+```yaml
+config:
+  plugins:
+    publish-metrics:
+      - type: influxdb-statsd
+        host: "telegraf.example.com"
+        port: 8125
+        prefix: "artillery."
+        tags:
+          - "env:production"
+```
+
+  </Tab>
+</Tabs>
+
+---
+
+## Sending to multiple destinations
+
+Include multiple entries in the list to fan out to several platforms:
+
+```yaml
+config:
+  plugins:
+    publish-metrics:
+      - type: datadog
+        apiKey: "{{ $processEnvironment.DD_API_KEY }}"
+        tags:
+          - "env:staging"
+      - type: prometheus
+        pushgateway: "http://pushgateway.internal:9091"
+```
+
+---
+
+## Filtering which metrics are sent
+
+All reporters that use the Datadog/StatsD code path support `includeOnly` and `excluded` lists. Both accept metric name prefixes.
+
+```yaml
+- type: datadog
+  apiKey: "{{ $processEnvironment.DD_API_KEY }}"
+  includeOnly:
+    - "http."
+    - "vusers."
+```
+
+```yaml
+- type: datadog
+  apiKey: "{{ $processEnvironment.DD_API_KEY }}"
+  excluded:
+    - "plugins.expect"
+    - "plugins.metrics-by-endpoint"
+```
+
+<Warning>
+`includeOnly` and `excluded` are mutually exclusive. If both are set, `includeOnly` takes precedence.
+</Warning>

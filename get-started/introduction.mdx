@@ -1,0 +1,85 @@
+---
+title: "Introduction to Artillery"
+description: "Artillery is a modern, cloud-native load testing platform for HTTP APIs, WebSocket, gRPC, GraphQL, and real browser tests with Playwright."
+---
+
+Artillery is an open-source load testing platform built for engineering teams that need production-grade performance testing. Write your test once in a simple YAML format, run it locally during development, and scale it to millions of requests on AWS Lambda, AWS Fargate, or Azure ACI — with no infrastructure to manage.
+
+## What Artillery does
+
+Artillery simulates real user traffic against your services. You define **scenarios** (sequences of actions a virtual user performs) and **phases** (how many virtual users arrive over time). Artillery runs those scenarios at scale and reports latency percentiles, throughput, and errors.
+
+<CardGroup cols={2}>
+  <Card title="Install Artillery" icon="download" href="/get-started/install">
+    Install Artillery globally with npm in seconds.
+  </Card>
+  <Card title="Your first test" icon="play" href="/get-started/first-test">
+    Write and run your first load test in under 5 minutes.
+  </Card>
+  <Card title="Protocols" icon="network-wired" href="/protocols/http">
+    HTTP, WebSocket, Socket.io, gRPC, GraphQL, and Playwright.
+  </Card>
+  <Card title="Cloud testing" icon="cloud" href="/cloud/overview">
+    Scale out to AWS Lambda, Fargate, or Azure ACI.
+  </Card>
+</CardGroup>
+
+## Key features
+
+**Test any protocol.** Artillery has built-in engines for HTTP/1 and HTTP/2, WebSocket, and Socket.io. The Playwright engine lets you run real headless browser tests under load. Community engines cover gRPC and more.
+
+**Cloud-native scaling.** Run distributed load tests on AWS Lambda, AWS Fargate, or Azure Container Instances directly from the CLI — no infrastructure setup, no DevOps required.
+
+**Powerful workload modeling.** Model realistic traffic with arrival rate phases, ramp-ups, spikes, and pauses. Use CSV files, Redis, or custom JavaScript functions to inject dynamic data into your scenarios.
+
+**Functional testing.** Use the `expect` plugin to add HTTP response assertions to your load test scenarios. Run the same scenarios as functional smoke tests in CI/CD.
+
+**SLO enforcement.** The `ensure` plugin fails the test run (non-zero exit code) when latency percentiles or error rates exceed your defined thresholds — perfect for CI/CD gates.
+
+**Observability integrations.** Export metrics to Datadog, New Relic, Honeycomb, Dynatrace, Prometheus, OpenTelemetry, and more via the `publish-metrics` plugin.
+
+**Extensible plugin system.** Hook into the Artillery lifecycle to build custom engines, reporters, and data sources.
+
+## How a test script works
+
+An Artillery test script is a YAML file with two top-level sections:
+
+- **`config`** — defines the target URL, load phases, plugins, and global settings
+- **`scenarios`** — defines the sequences of requests that virtual users execute
+
+```yaml example-test.yml
+config:
+  target: "https://api.example.com"
+  phases:
+    - duration: 60       # run for 60 seconds
+      arrivalRate: 10    # start 10 new virtual users per second
+    - duration: 120
+      arrivalRate: 10
+      rampTo: 50         # ramp up to 50 new VUs/sec over 120 seconds
+
+scenarios:
+  - name: "Browse products"
+    flow:
+      - get:
+          url: "/products"
+      - think: 1
+      - get:
+          url: "/products/{{ $randomNumber(1, 100) }}"
+```
+
+## Project structure
+
+Artillery is a monorepo containing:
+
+| Package | Description |
+|---|---|
+| `artillery` | The main CLI and orchestration layer |
+| `@artilleryio/int-core` | Core runner, engines (HTTP, WS, Socket.io), and metrics |
+| `artillery-engine-playwright` | Browser load testing engine |
+| `artillery-plugin-expect` | Response assertion plugin |
+| `artillery-plugin-ensure` | SLO threshold enforcement plugin |
+| `artillery-plugin-publish-metrics` | Metrics export to 10+ platforms |
+
+<Tip>
+Artillery is open source under the MPL-2.0 license. The Azure ACI platform integration uses a BSL license for commercial use — see [Azure ACI docs](/cloud/azure-aci) for details.
+</Tip>

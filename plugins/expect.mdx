@@ -1,0 +1,291 @@
+---
+title: "Expect plugin — functional testing"
+description: "Add per-request assertions to HTTP scenarios and run Artillery as a functional or smoke-test tool."
+---
+
+The `expect` plugin lets you attach assertions directly to HTTP requests in your test script. When an assertion fails, Artillery logs the full request and response details and exits with a non-zero code — making it straightforward to use Artillery for functional tests, acceptance tests, and post-deployment smoke tests, as well as load tests.
+
+## Enable the plugin
+
+Add `expect: {}` to `config.plugins`. No additional installation is needed; the plugin is bundled with Artillery.
+
+```yaml artillery.yml
+config:
+  target: "https://api.example.com"
+  plugins:
+    expect: {}
+```
+
+## Adding assertions
+
+Use the `expect` key on any HTTP request step. You can provide a list of assertion objects:
+
+```yaml
+scenarios:
+  - flow:
+      - get:
+          url: "/health"
+          expect:
+            - statusCode: 200
+            - contentType: json
+            - hasProperty: status
+```
+
+Multiple assertions on the same request are all evaluated. A request is considered failed only if at least one assertion fails.
+
+---
+
+## Assertion reference
+
+### `statusCode`
+
+Checks the HTTP response status code. Accepts a single integer or a list of acceptable integers.
+
+```yaml
+expect:
+  - statusCode: 200
+
+# Accept multiple codes
+expect:
+  - statusCode: [200, 201, 204]
+```
+
+### `notStatusCode`
+
+Passes when the response status code is **not** the specified value. Accepts a single integer or a list.
+
+```yaml
+expect:
+  - notStatusCode: 500
+```
+
+### `contentType`
+
+Checks the `Content-Type` response header. Use the shorthand `json` to match `application/json`, `application/problem+json`, and `application/ld+json`.
+
+```yaml
+expect:
+  - contentType: json
+
+# Or match an exact header value
+expect:
+  - contentType: "text/html; charset=utf-8"
+```
+
+### `hasProperty`
+
+Checks that the parsed JSON response body contains the given property. Supports dot notation for nested paths.
+
+```yaml
+expect:
+  - hasProperty: "data.id"
+```
+
+### `notHasProperty`
+
+The inverse of `hasProperty` — passes when the property is absent.
+
+```yaml
+expect:
+  - notHasProperty: "error"
+```
+
+### `equals`
+
+Checks that all values in the list are equal. This is most useful when comparing a captured variable to a literal value.
+
+```yaml
+scenarios:
+  - flow:
+      - get:
+          url: "/users/1"
+          capture:
+            - json: "$.name"
+              as: "userName"
+          expect:
+            - equals:
+                - "{{ userName }}"
+                - "Alice"
+```
+
+### `matchesRegexp`
+
+Tests the response body string against a regular expression.
+
+```yaml
+expect:
+  - matchesRegexp: "^\\{.*\\}$"
+```
+
+### `hasHeader`
+
+Checks that the specified response header is present.
+
+```yaml
+expect:
+  - hasHeader: "x-request-id"
+```
+
+### `headerEquals`
+
+Checks that a response header has a specific value. Provide a two-element list of `[header-name, expected-value]`.
+
+```yaml
+expect:
+  - headerEquals:
+      - "content-encoding"
+      - "gzip"
+```
+
+### `jmespath` / `jpath`
+
+Evaluates a [JMESPath](https://jmespath.org/) expression against the parsed JSON body and passes when the result is truthy.
+
+```yaml
+expect:
+  - jmespath: "length(items) > `0`"
+```
+
+### `cdnHit`
+
+Checks CDN cache headers (CloudFlare `cf-cache-status`, CloudFront / Fastly `x-cache`, Vercel `x-vercel-cache`). Pass `true` to assert a cache hit, `false` to assert a cache miss.
+
+```yaml
+expect:
+  - cdnHit: true
+```
+
+---
+
+## Plugin options
+
+The following options can be set on the `expect` plugin object:
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `expectDefault200` | boolean | `false` | Automatically add a `statusCode: 200` assertion to every request that has no `expect` block. |
+| `reportFailuresAsErrors` | boolean | `false` | Treat failed assertions as VU errors (stops the VU and increments error counters). |
+| `formatter` | string | `"pretty"` | Output format: `"pretty"` or `"json"`. |
+| `useOnlyRequestNames` | boolean | `false` | Use the `name` field from each request step in error messages instead of the URL. |
+
+```yaml
+config:
+  plugins:
+    expect:
+      expectDefault200: true
+      reportFailuresAsErrors: true
+      formatter: pretty
+```
+
+---
+
+## Functional mode vs load test mode
+
+A common pattern is to define a single test script and run it in two modes: a **functional** mode that runs each scenario once to verify correctness, and a **load test** mode that applies traffic phases.
+
+Because `expect` only needs to run in the functional environment, you can scope it to a specific environment:
+
+<CodeGroup>
+
+```yaml functional-load-tests.yml
+config:
+  target: "http://localhost:3000"
+  environments:
+    load:
+      phases:
+        - duration: 600
+          arrivalRate: 25
+    functional:
+      # No phases defined — Artillery launches a single VU
+      plugins:
+        expect: {}
+
+scenarios:
+  - flow:
+      - post:
+          url: "/users"
+          json:
+            username: "new-user"
+          capture:
+            - json: "$.id"
+              as: id
+          expect:
+            - statusCode: 201
+            - contentType: json
+            - hasProperty: username
+            - equals:
+                - "new-user"
+
+      - get:
+          url: "/users/{{ id }}"
+          expect:
+            - statusCode: 200
+            - contentType: json
+            - hasProperty: username
+            - equals:
+                - "new-user"
+
+      - delete:
+          url: "/users/{{ id }}"
+          expect:
+            - statusCode: 204
+```
+
+</CodeGroup>
+
+Run the functional environment:
+
+```bash
+artillery run --environment functional functional-load-tests.yml
+```
+
+Run the load test:
+
+```bash
+artillery run --environment load functional-load-tests.yml
+```
+
+<Tip>
+When no phases are defined for an environment, Artillery launches exactly one virtual user and exits after it completes. This makes functional environments fast and deterministic.
+</Tip>
+
+---
+
+## How failures are reported
+
+When an assertion fails, the plugin logs each failed check with the expected value, the actual value received, and the request/response context:
+
+```
+not ok statusCode
+  expected: 201
+  got: 400
+  request:
+    method: POST
+    url: http://localhost:3000/users
+    body: {"username":"new-user"}
+  response:
+    status: 400
+    headers: {"content-type":"application/json"}
+    body: {"error":"username already exists"}
+```
+
+Artillery also tracks pass/fail counts in its metrics:
+
+- `plugins.expect.ok` — number of passed assertions
+- `plugins.expect.failed` — number of failed assertions
+- `plugins.expect.ok.<type>` / `plugins.expect.failed.<type>` — broken down by assertion type (e.g. `plugins.expect.failed.statusCode`)
+
+When any assertion fails, Artillery sets a suggested exit code of `21`. Combined with `reportFailuresAsErrors: true`, this lets CI/CD pipelines detect test failures automatically.
+
+---
+
+## Smoke tests in CI/CD
+
+To run a post-deployment smoke test from a CI/CD pipeline:
+
+```bash
+artillery run --environment functional smoke-tests.yml
+echo "Exit code: $?"
+```
+
+A non-zero exit code means at least one assertion failed. Combine with the [`ensure` plugin](/plugins/ensure) if you also want to enforce latency thresholds.

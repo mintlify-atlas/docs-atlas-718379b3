@@ -1,0 +1,496 @@
+---
+title: "Configuration reference"
+description: "Complete reference for every key in the `config` section of an Artillery test script."
+---
+
+The `config` section is the top-level object in an Artillery test script that defines where to send traffic, how to generate load, and how to configure plugins and engines.
+
+```yaml
+config:
+  target: https://example.com
+  phases:
+    - duration: 60
+      arrivalRate: 10
+  plugins:
+    expect: {}
+```
+
+## Top-level keys
+
+<ParamField body="target" type="string" required>
+  Base URL of the system under test. All relative request URLs in your scenarios are resolved against this value. For Playwright tests, this value is used as the `baseURL` by default.
+
+  ```yaml
+  target: https://api.example.com
+  ```
+
+  Accepted formats:
+  - HTTP/HTTPS: `https://api.example.com`
+  - WebSocket: `ws://localhost:3000`
+  - With port: `https://app.example.com:8443`
+
+  You can override this value at runtime with the `--target` flag.
+</ParamField>
+
+<ParamField body="phases" type="array">
+  Defines the load profile — how Artillery creates virtual users over time. Each element in the array is a phase object. Phases run sequentially.
+
+  <Expandable title="Arrival rate phase">
+    Generates virtual users at a constant or ramping rate per second.
+
+    <ParamField body="duration" type="number | string" required>
+      Duration of the phase in seconds. Also accepts any [human-readable duration string](https://www.npmjs.com/package/ms) such as `"2m"` or `"30s"`.
+    </ParamField>
+
+    <ParamField body="arrivalRate" type="number | string">
+      Number of new virtual users to create per second. Use together with `rampTo` to create a ramp-up phase.
+    </ParamField>
+
+    <ParamField body="rampTo" type="number | string">
+      Ramp from the initial `arrivalRate` to this value linearly over the phase `duration`.
+    </ParamField>
+
+    <ParamField body="maxVusers" type="number | string">
+      Cap the number of concurrently active virtual users at any point during the phase.
+    </ParamField>
+
+    <ParamField body="name" type="string">
+      Optional human-readable label for the phase, shown in test output.
+    </ParamField>
+
+    ```yaml
+    phases:
+      - name: "Warm up"
+        duration: 60
+        arrivalRate: 5
+        rampTo: 50
+      - name: "Sustained load"
+        duration: 300
+        arrivalRate: 50
+        maxVusers: 200
+    ```
+  </Expandable>
+
+  <Expandable title="Arrival count phase">
+    Creates a fixed number of virtual users spread over the phase duration.
+
+    <ParamField body="duration" type="number | string" required>
+      Duration of the phase in seconds or a human-readable string.
+    </ParamField>
+
+    <ParamField body="arrivalCount" type="number | string" required>
+      Total number of virtual users to create during the phase, distributed evenly over the duration.
+    </ParamField>
+
+    <ParamField body="maxVusers" type="number | string">
+      Cap the number of concurrently active virtual users.
+    </ParamField>
+
+    ```yaml
+    phases:
+      - duration: 60
+        arrivalCount: 100
+    ```
+  </Expandable>
+
+  <Expandable title="Pause phase">
+    Pauses between phases without creating any virtual users.
+
+    <ParamField body="pause" type="number | string" required>
+      Duration to pause in seconds, or a human-readable string such as `"30s"`.
+    </ParamField>
+
+    ```yaml
+    phases:
+      - duration: 60
+        arrivalRate: 10
+      - pause: 30
+      - duration: 120
+        arrivalRate: 50
+    ```
+  </Expandable>
+</ParamField>
+
+<ParamField body="payload" type="object | object[]">
+  Load data from one or more CSV files and make it available to virtual users during the test.
+
+  <Expandable title="Payload properties">
+    <ParamField body="path" type="string" required>
+      Path to the CSV file, relative to the test script.
+    </ParamField>
+
+    <ParamField body="fields" type="string[]" required>
+      Names to assign to each CSV column, in order. These names become variable names accessible in your scenarios.
+    </ParamField>
+
+    <ParamField body="order" type="string" default="random">
+      How rows are selected for each virtual user. Use `"random"` (default) or `"sequence"` to read rows in order.
+    </ParamField>
+
+    <ParamField body="skipHeader" type="boolean" default="false">
+      Set to `true` to skip the first row of the CSV (e.g., if the file has a header row).
+    </ParamField>
+
+    <ParamField body="delimiter" type="string" default=",">
+      Custom column delimiter character. Use `"\t"` for TSV files.
+    </ParamField>
+
+    <ParamField body="cast" type="boolean" default="true">
+      When `true`, Artillery converts numeric and boolean string values to their native JavaScript types. Set to `false` to keep all values as strings.
+    </ParamField>
+
+    <ParamField body="skipEmptyLines" type="boolean" default="true">
+      Skip blank lines in the CSV file.
+    </ParamField>
+
+    <ParamField body="loadAll" type="boolean">
+      When `true`, all rows from the CSV are loaded into a single variable as an array. Requires `name` to be set.
+    </ParamField>
+
+    <ParamField body="name" type="string">
+      Variable name to use when `loadAll` is `true`. The entire CSV dataset is available as this variable.
+    </ParamField>
+  </Expandable>
+
+  ```yaml
+  # Single payload file
+  payload:
+    path: users.csv
+    fields:
+      - username
+      - password
+    order: sequence
+    skipHeader: true
+
+  # Multiple payload files
+  payload:
+    - path: users.csv
+      fields: [username, password]
+    - path: products.csv
+      fields: [productId, productName]
+  ```
+</ParamField>
+
+<ParamField body="variables" type="object">
+  Inline key-value map of variables available to all virtual users during the test. Values can be scalars or arrays; Artillery picks a random value from arrays for each virtual user.
+
+  ```yaml
+  variables:
+    apiVersion: v2
+    regions:
+      - us-east-1
+      - eu-west-1
+      - ap-southeast-1
+  ```
+
+  Access variables in your scenarios using template syntax: `{{ apiVersion }}` and `{{ regions }}`.
+</ParamField>
+
+<ParamField body="processor" type="string">
+  Path to a JavaScript, ESM, or TypeScript module that exports custom functions. The path is relative to the test script.
+
+  Supported file extensions: `.js` (CommonJS), `.mjs` (ESM), `.ts` (TypeScript — bundled automatically).
+
+  ```yaml
+  processor: ./helpers.js
+  ```
+
+  Functions exported from the processor can be referenced in `beforeRequest`, `afterResponse`, `beforeScenario`, `afterScenario`, and `function` flow steps.
+</ParamField>
+
+<ParamField body="plugins" type="object">
+  Enable and configure Artillery plugins. The key is the plugin name; the value is the plugin's configuration object (or `{}` to use defaults).
+
+  ```yaml
+  plugins:
+    expect: {}
+    ensure:
+      thresholds:
+        - http.response_time.p99: 500
+    publish-metrics:
+      - type: datadog
+        apiKey: "{{ $env.DD_API_KEY }}"
+  ```
+
+  See [Plugins & Integrations](/plugins/overview) for available plugins and their configuration.
+</ParamField>
+
+<ParamField body="environments" type="object">
+  Named configuration profiles. Each key is an environment name; the value is a partial `config` object that is merged over the base config when you select it with `--environment`.
+
+  ```yaml
+  config:
+    target: https://dev.example.com
+    environments:
+      staging:
+        target: https://staging.example.com
+      production:
+        target: https://example.com
+        phases:
+          - duration: 300
+            arrivalRate: 100
+  ```
+
+  Activate an environment at runtime:
+
+  ```bash
+  artillery run --environment staging my-test.yml
+  ```
+</ParamField>
+
+<ParamField body="engines" type="object">
+  Engine-specific global configuration. Currently supports `playwright`.
+
+  <Expandable title="engines.playwright">
+    <ParamField body="launchOptions" type="object">
+      Options passed directly to Playwright's `browser.launch()`. See the [Playwright docs](https://playwright.dev/docs/api/class-browsertype#browser-type-launch) for all available options.
+    </ParamField>
+
+    <ParamField body="contextOptions" type="object">
+      Options passed to `browser.newContext()`. See the [Playwright docs](https://playwright.dev/docs/api/class-browser#browser-new-context).
+    </ParamField>
+
+    <ParamField body="defaultTimeout" type="number">
+      Default maximum time in seconds for all Playwright methods that accept a `timeout` option.
+    </ParamField>
+
+    <ParamField body="defaultNavigationTimeout" type="number">
+      Default maximum time in seconds for Playwright navigation methods such as `page.goto()`.
+    </ParamField>
+
+    <ParamField body="testIdAttribute" type="string">
+      Custom attribute name used by `page.getByTestId()`. Defaults to `data-testid`.
+    </ParamField>
+
+    <ParamField body="aggregateByName" type="boolean">
+      When `true`, Artillery aggregates metrics by scenario name rather than individual page actions.
+    </ParamField>
+
+    ```yaml
+    engines:
+      playwright:
+        launchOptions:
+          headless: true
+        defaultTimeout: 30
+        aggregateByName: true
+    ```
+  </Expandable>
+</ParamField>
+
+<ParamField body="http" type="object">
+  HTTP engine configuration that applies to all HTTP scenarios.
+
+  <Expandable title="http properties">
+    <ParamField body="timeout" type="number" default="10">
+      Request timeout in seconds. Requests that do not complete within this time are counted as errors.
+    </ParamField>
+
+    <ParamField body="maxSockets" type="number">
+      Maximum number of concurrent TCP connections per virtual user. By default there is no limit.
+    </ParamField>
+
+    <ParamField body="extendedMetrics" type="boolean">
+      When `true`, Artillery tracks additional per-phase HTTP metrics including DNS lookup time, TCP connection time, and time-to-first-byte.
+    </ParamField>
+
+    <ParamField body="distributedTracing" type="boolean | object">
+      Enable W3C Trace Context (`traceparent` / `tracestate`) header propagation. Set to `true` to use defaults, or provide an object with:
+
+      - `enabled` (boolean, default: `true`) — whether to add trace headers
+      - `sampled` (boolean, default: `true`) — whether to set the sampled flag
+      - `traceIdPrefix` (string, default: `"a9"`) — prefix for generated trace IDs (max 8 hex characters)
+    </ParamField>
+
+    <ParamField body="defaults" type="object">
+      Default settings applied to every HTTP request in the test.
+
+      <Expandable title="http.defaults properties">
+        <ParamField body="headers" type="object">
+          Default request headers applied to all requests. Request-level headers override these.
+
+          ```yaml
+          headers:
+            Authorization: "Bearer {{ token }}"
+            Accept: application/json
+          ```
+        </ParamField>
+
+        <ParamField body="cookie" type="object">
+          Default cookies sent with all requests.
+        </ParamField>
+
+        <ParamField body="strictCapture" type="boolean" default="false">
+          When `true`, Artillery throws an error if a `capture` expression matches nothing in the response. Useful for detecting broken test scripts early.
+        </ParamField>
+
+        <ParamField body="think" type="object">
+          Configure jitter on `think` steps. Set `jitter` to a number (milliseconds) or percentage string (e.g., `"20%"`) to add random variance to pause durations.
+
+          ```yaml
+          think:
+            jitter: "10%"
+          ```
+        </ParamField>
+      </Expandable>
+    </ParamField>
+  </Expandable>
+
+  ```yaml
+  http:
+    timeout: 30
+    maxSockets: 50
+    extendedMetrics: true
+    defaults:
+      headers:
+        Authorization: "Bearer {{ token }}"
+        Content-Type: application/json
+      strictCapture: true
+  ```
+</ParamField>
+
+<ParamField body="tls" type="object">
+  TLS connection settings.
+
+  <Expandable title="tls properties">
+    <ParamField body="rejectUnauthorized" type="boolean" default="true">
+      Set to `false` to accept self-signed or otherwise invalid TLS certificates. Do not use in production. Equivalent to the `--insecure` CLI flag.
+    </ParamField>
+  </Expandable>
+
+  ```yaml
+  tls:
+    rejectUnauthorized: false
+  ```
+</ParamField>
+
+<ParamField body="ensure" type="object">
+  Define pass/fail thresholds. When any threshold is exceeded, `artillery run` exits with a non-zero code. Requires the `ensure` plugin.
+
+  <Expandable title="ensure properties">
+    <ParamField body="thresholds" type="array">
+      Array of metric threshold objects. Each item is an object mapping a metric name to a maximum allowed value.
+
+      ```yaml
+      thresholds:
+        - http.response_time.p99: 500
+        - http.response_time.p95: 200
+        - http.request_rate: 1000
+      ```
+    </ParamField>
+
+    <ParamField body="conditions" type="array">
+      Advanced conditional expressions evaluated after the test run.
+
+      ```yaml
+      conditions:
+        - expression: "http.response_time.p99 < 500"
+          strict: true
+        - expression: "errors.rate < 0.01"
+      ```
+    </ParamField>
+  </Expandable>
+
+  ```yaml
+  plugins:
+    ensure: {}
+
+  ensure:
+    thresholds:
+      - http.response_time.p99: 500
+    conditions:
+      - expression: "errors.rate < 0.01"
+        strict: true
+  ```
+</ParamField>
+
+<ParamField body="includeFiles" type="string[]">
+  Explicit list of file paths to bundle with the test when running on AWS Lambda or AWS Fargate. Useful for files that Artillery cannot detect automatically, such as data files loaded programmatically in a processor.
+
+  ```yaml
+  includeFiles:
+    - ./data/products.csv
+    - ./certs/client.pem
+  ```
+</ParamField>
+
+<ParamField body="bundling" type="object">
+  Configuration for bundling TypeScript processor files.
+
+  <Expandable title="bundling properties">
+    <ParamField body="external" type="string[]">
+      List of npm package names to exclude from the bundle. Use this when a package cannot be bundled correctly (e.g., native addons).
+
+      ```yaml
+      bundling:
+        external:
+          - canvas
+          - sharp
+      ```
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+## Complete example
+
+```yaml
+config:
+  target: https://api.example.com
+
+  phases:
+    - name: "Ramp up"
+      duration: 60
+      arrivalRate: 5
+      rampTo: 50
+    - name: "Sustained load"
+      duration: 300
+      arrivalRate: 50
+      maxVusers: 200
+    - pause: 10
+    - name: "Spike"
+      duration: 30
+      arrivalRate: 200
+
+  payload:
+    path: ./data/users.csv
+    fields:
+      - username
+      - password
+    order: random
+    skipHeader: true
+
+  variables:
+    apiVersion: v2
+
+  processor: ./helpers.js
+
+  http:
+    timeout: 30
+    maxSockets: 100
+    defaults:
+      headers:
+        Accept: application/json
+        Authorization: "Bearer {{ $env.API_TOKEN }}"
+      strictCapture: true
+
+  tls:
+    rejectUnauthorized: false
+
+  plugins:
+    expect: {}
+    ensure: {}
+
+  ensure:
+    thresholds:
+      - http.response_time.p99: 1000
+    conditions:
+      - expression: "errors.rate < 0.01"
+        strict: true
+
+  environments:
+    staging:
+      target: https://staging.api.example.com
+    production:
+      target: https://api.example.com
+      http:
+        timeout: 10
+```

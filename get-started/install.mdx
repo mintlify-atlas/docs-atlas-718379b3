@@ -1,0 +1,82 @@
+---
+title: "Install Artillery"
+description: "Install Artillery globally with npm and run your first load test. Requires Node.js 22.13.0 or later."
+---
+
+Artillery is distributed as an npm package. Install it globally to use the `artillery` CLI from anywhere.
+
+## Requirements
+
+- **Node.js** version 22.13.0 or later
+- **npm** (bundled with Node.js)
+
+<Tip>
+Use [nvm](https://github.com/nvm-sh/nvm) or [fnm](https://github.com/Schniz/fnm) to manage Node.js versions if you need to switch between projects.
+</Tip>
+
+## Install
+
+<Steps>
+  <Step title="Install Artillery globally">
+    <CodeGroup>
+      ```bash npm
+      npm install -g artillery
+      ```
+      ```bash yarn
+      yarn global add artillery
+      ```
+    </CodeGroup>
+  </Step>
+  <Step title="Verify the installation">
+    ```bash
+    artillery --version
+    ```
+    You should see output like:
+    ```
+    Artillery: 2.0.30
+    ```
+  </Step>
+</Steps>
+
+## Run without installing
+
+You can also run Artillery with `npx` without a global install — useful for CI/CD pipelines:
+
+```bash
+npx artillery run my-test.yml
+```
+
+<Note>
+Using `npx` downloads Artillery on every run. For repeated local use or CI environments where startup time matters, a global install or a `devDependency` is preferred.
+</Note>
+
+## Install as a project dependency
+
+For team consistency, pin Artillery as a `devDependency` in your project:
+
+```bash
+npm install --save-dev artillery
+```
+
+Then run it via:
+
+```bash
+npx artillery run my-test.yml
+# or add to package.json scripts:
+# "scripts": { "load-test": "artillery run my-test.yml" }
+```
+
+## Configuration file (.artilleryrc)
+
+Artillery reads an optional `.artilleryrc` file from the directory where you run the command. This file can set default options in JSON or YAML format. Most users don't need this for basic usage — see the [configuration reference](/reference/config) for advanced options.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Your first test" icon="play" href="/get-started/first-test">
+    Write and run a real load test in 5 minutes.
+  </Card>
+  <Card title="CLI reference" icon="terminal" href="/reference/cli/run">
+    See all available commands and flags.
+  </Card>
+</CardGroup>

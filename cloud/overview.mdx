@@ -1,0 +1,97 @@
+---
+title: "Cloud & distributed testing overview"
+description: "Run Artillery load tests at scale across multiple workers and regions using AWS Lambda, AWS Fargate, or Azure Container Instances."
+---
+
+Artillery can distribute a single test across many parallel workers running in the cloud. This lets you generate far more load than a single machine can produce and optionally target your system from multiple geographic regions simultaneously.
+
+## Why run distributed load tests
+
+A laptop or CI runner can realistically sustain somewhere between a few hundred and a few thousand virtual users, depending on the protocol and how complex each scenario is. Modern services need to handle tens or hundreds of thousands of concurrent users. Closing that gap requires horizontal scale — many workers generating load in parallel.
+
+Distributed testing also lets you validate geographic behavior. Latency from `us-east-1` is different from latency in `ap-southeast-1`. Running workers in the regions where your real users are located gives you accurate latency numbers and also lets you stress CDN edge nodes, regional failover paths, and geo-routing logic.
+
+## How it works
+
+When you run a test with a cloud platform flag, Artillery acts as the **coordinator**:
+
+1. It packages your test script and any dependencies (payload files, plugins, custom processors) into a bundle and uploads it to cloud storage.
+2. It provisions the requested number of **worker** containers or functions in the target region.
+3. Each worker downloads the test bundle and runs the full test script independently.
+4. Workers stream stats back to the coordinator over a message queue (SQS on AWS, Azure Queue Storage on Azure). The coordinator aggregates those stats in real time and displays a unified view in your terminal.
+5. When all workers finish, Artillery tears down the temporary infrastructure it created (queues, Lambda functions, container groups).
+
+The coordinator process runs on your local machine or CI runner and requires only outbound internet access plus valid cloud credentials. Workers run entirely within your cloud account.
+
+```
+┌─────────────────────────────────────────────┐
+│  Your machine / CI runner (coordinator)      │
+│                                             │
+│  artillery run --platform aws:lambda \      │
+│    --count 20 my-test.yml                   │
+└──────────────┬──────────────────────────────┘
+               │  1. Upload bundle to S3
+               │  2. Invoke 20 Lambda workers
+               │  3. Poll SQS for stats
+               ▼
+┌─────────────────────────────────────────────┐
+│  AWS account (your region)                  │
+│                                             │
+│  Worker 1 ──┐                               │
+│  Worker 2 ──┤──► SQS queue ──► Coordinator │
+│  ...        │                               │
+│  Worker 20 ─┘                               │
+└─────────────────────────────────────────────┘
+```
+
+## Supported platforms
+
+<CardGroup cols={3}>
+  <Card title="AWS Lambda" icon="bolt" href="/cloud/aws-lambda">
+    Serverless workers that spin up in seconds. Best for short-to-medium tests
+    (up to 15 minutes per phase). No infrastructure to manage, pay only per
+    invocation.
+  </Card>
+  <Card title="AWS Fargate" icon="layer-group" href="/cloud/aws-fargate">
+    Containerised workers on ECS. Supports tests of any duration, higher memory
+    limits, and custom container images. Ideal for long soak tests and
+    Playwright-based browser testing.
+  </Card>
+  <Card title="Azure Container Instances" icon="microsoft" href="/cloud/azure-aci">
+    Containerised workers on Azure ACI. Use when your target infrastructure
+    lives in Azure or when you need to generate load from Azure regions.
+    Requires a commercial license for more than 5 workers.
+  </Card>
+</CardGroup>
+
+## Platform comparison
+
+| | AWS Lambda | AWS Fargate | Azure ACI |
+|---|---|---|---|
+| **Command** | `--platform aws:lambda` | `--platform aws:ecs` | `--platform az:aci` |
+| **Max test duration** | 15 min per phase | Unlimited | Unlimited |
+| **Default memory** | 4096 MB | 8 GB | 8 GB |
+| **Default CPU** | ~3 vCPU (at 4096 MB) | 4 vCPU | 4 vCPU |
+| **Startup time** | ~10–30 s | ~60–120 s | ~60–120 s |
+| **Cold start** | Yes (first invocation) | No | No |
+| **VPC support** | Yes | Yes | No |
+| **License** | MPL 2.0 | MPL 2.0 | BUSL 1.1 |
+
+## Artillery Cloud
+
+[Artillery Cloud](https://cloud.artillery.io) is the hosted dashboard for recording, visualizing, and comparing test results. Pass your API key with `--record --key <key>` (or set `ARTILLERY_CLOUD_API_KEY`) when running on any platform to automatically send results to the dashboard.
+
+```bash
+artillery run --platform aws:lambda \
+  --count 10 \
+  --record --key $ARTILLERY_CLOUD_API_KEY \
+  my-test.yml
+```
+
+## IAM and permissions overview
+
+All cloud platforms require credentials with sufficient permissions for Artillery to create and manage the infrastructure it needs. Artillery follows a least-privilege model — it creates named, scoped IAM roles and policies, S3 buckets, and SQS queues using predictable resource name prefixes (`artilleryio-*`, `artilleryio-test-data-*`) so you can audit and restrict access precisely.
+
+**AWS (Lambda and Fargate):** Artillery uses standard AWS credential resolution — environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`), `~/.aws/credentials`, or an IAM role attached to the machine (EC2 instance profile, ECS task role, GitHub Actions OIDC, etc.). CloudFormation templates for the exact required IAM policies are included in the Artillery source under `packages/artillery/lib/platform/aws/iam-cf-templates/`.
+
+**Azure (ACI):** Artillery uses the `DefaultAzureCredential` from `@azure/identity`, which supports service principal environment variables (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_CLIENT_SECRET`), managed identity, and Azure CLI credentials. See the [Azure ACI page](/cloud/azure-aci) for the full list of required environment variables.

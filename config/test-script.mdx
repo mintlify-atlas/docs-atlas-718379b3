@@ -1,0 +1,527 @@
+---
+title: "Test script structure"
+description: "Understand the YAML structure of an Artillery test script, including the config and scenarios sections, and how to define load phases, targets, plugins, and scenario flows."
+---
+
+Every Artillery test is defined in a YAML file called a **test script**. A test script has two top-level sections: `config` and `scenarios`. The `config` section describes _how_ traffic is generated — the target, the load shape, plugins, and payload data. The `scenarios` section describes _what_ each virtual user does.
+
+```yaml my-test.yml
+config:
+  target: "https://api.example.com"
+  phases:
+    - duration: 60
+      arrivalRate: 10
+      name: "Steady load"
+
+scenarios:
+  - name: "Browse products"
+    flow:
+      - get:
+          url: "/products"
+      - think: 1
+      - get:
+          url: "/products/42"
+```
+
+Run it with:
+
+```bash
+artillery run my-test.yml
+```
+
+---
+
+## Complete annotated example
+
+The following script exercises a typical REST API. Each field is explained in the sections below.
+
+```yaml annotated-example.yml
+config:
+  # The base URL for all requests in this test.
+  target: "https://api.example.com"
+
+  # Load phases control how many virtual users Artillery creates over time.
+  phases:
+    - name: "Warm up"
+      duration: 30
+      arrivalRate: 5
+    - name: "Ramp up"
+      duration: 60
+      arrivalRate: 5
+      rampTo: 50
+    - name: "Sustained load"
+      duration: 120
+      arrivalRate: 50
+
+  # Inline variables available to all scenarios.
+  variables:
+    defaultRegion: "us-east-1"
+
+  # Load test data from a CSV file.
+  payload:
+    path: "./data/users.csv"
+    fields:
+      - email
+      - password
+
+  # Enable plugins.
+  plugins:
+    expect: {}
+    ensure:
+      maxErrorRate: 1
+
+  # Load a custom JS module for hook functions.
+  processor: "./helpers.js"
+
+  # Named environments to switch between targets.
+  environments:
+    staging:
+      target: "https://staging.example.com"
+    production:
+      target: "https://api.example.com"
+
+scenarios:
+  # Scenario 1: anonymous browsing (higher weight = runs more often)
+  - name: "Browse products"
+    weight: 7
+    flow:
+      - get:
+          url: "/products"
+          expect:
+            - statusCode: 200
+      - think: 2
+      - get:
+          url: "/products/{{ $randomNumber(1, 100) }}"
+
+  # Scenario 2: authenticated checkout (lower weight = runs less often)
+  - name: "Checkout"
+    weight: 3
+    beforeScenario: "loginUser"
+    flow:
+      - post:
+          url: "/cart"
+          json:
+            productId: "{{ $randomNumber(1, 100) }}"
+            quantity: 1
+      - think: 1
+      - post:
+          url: "/checkout"
+          json:
+            email: "{{ email }}"
+```
+
+---
+
+## config section
+
+<AccordionGroup>
+  <Accordion title="config.target">
+    `target` sets the base URL for every request in the test. All relative URLs in your scenario flows are resolved against this value.
+
+    ```yaml
+    config:
+      target: "https://api.example.com"
+    ```
+
+    You can override `target` at run-time without editing the file:
+
+    ```bash
+    artillery run --target https://staging.example.com my-test.yml
+    ```
+
+    <Tip>
+      Use `config.environments` (see below) to define multiple named targets and switch between them with `--environment`.
+    </Tip>
+  </Accordion>
+
+  <Accordion title="config.phases">
+    `phases` is an array of load phase definitions. Phases run sequentially — Artillery executes the first phase fully before starting the next.
+
+    Each phase controls how many **virtual users (VUs)** are created and when. A VU represents a single simulated user that executes one scenario from start to finish.
+
+    ```yaml
+    config:
+      phases:
+        # Constant load: 20 new VUs per second for 60 seconds
+        - name: "Constant"
+          duration: 60
+          arrivalRate: 20
+
+        # Ramp: start at 5 VUs/s, increase to 50 VUs/s over 2 minutes
+        - name: "Ramp up"
+          duration: 120
+          arrivalRate: 5
+          rampTo: 50
+
+        # Fixed count: exactly 100 VUs spread evenly over 30 seconds
+        - name: "Burst"
+          duration: 30
+          arrivalCount: 100
+
+        # Pause between phases
+        - pause: 10
+    ```
+
+    | Field | Description |
+    |---|---|
+    | `duration` | Length of the phase in seconds. Also accepts human-readable values like `"2m"` or `"30s"`. |
+    | `arrivalRate` | New VUs created per second (constant rate). |
+    | `rampTo` | Ramp `arrivalRate` linearly to this value by the end of the phase. |
+    | `arrivalCount` | Total number of VUs to create during the phase, spread evenly across `duration`. |
+    | `maxVusers` | Cap the number of concurrently active VUs. VUs beyond the cap are skipped and counted as `vusers.skipped`. |
+    | `pause` | Pause test execution for the given number of seconds. No VUs are created. |
+    | `name` | Optional label shown in the output. |
+
+    See [Scenarios and phases](/config/scenarios-and-phases) for detailed patterns and examples.
+  </Accordion>
+
+  <Accordion title="config.payload">
+    `payload` loads external data — typically a CSV file — and makes each row's fields available as template variables inside scenario flows.
+
+    ```yaml
+    config:
+      payload:
+        path: "./data/users.csv"
+        fields:
+          - email
+          - password
+        skipHeader: true   # Skip the first row if it contains column names
+        order: random      # "random" (default) or "sequence"
+    ```
+
+    Each VU gets one row from the CSV. The field names become template variables:
+
+    ```yaml
+    scenarios:
+      - flow:
+          - post:
+              url: "/login"
+              json:
+                email: "{{ email }}"
+                password: "{{ password }}"
+    ```
+
+    You can load multiple CSV files by passing an array:
+
+    ```yaml
+    config:
+      payload:
+        - path: "./data/users.csv"
+          fields: [email, password]
+        - path: "./data/products.csv"
+          fields: [productId, sku]
+    ```
+
+    See [Payloads and variables](/config/payloads-and-variables) for the full reference.
+  </Accordion>
+
+  <Accordion title="config.plugins">
+    `plugins` enables Artillery plugins. Each key is the plugin name (without the `artillery-plugin-` prefix); the value is the plugin's configuration object.
+
+    ```yaml
+    config:
+      plugins:
+        # Assert on response status codes, body content, and headers
+        expect: {}
+
+        # Fail the test if error rate or latency thresholds are breached
+        ensure:
+          maxErrorRate: 1
+          p99: 500
+
+        # Export metrics to an observability platform
+        publish-metrics:
+          - type: datadog
+            apiKey: "{{ $env.DD_API_KEY }}"
+            prefix: "myapp.loadtest"
+    ```
+
+    Plugins must be installed before use. Most first-party plugins ship with Artillery:
+
+    ```bash
+    npm install -g artillery
+    # artillery-plugin-expect, artillery-plugin-ensure, and
+    # artillery-plugin-publish-metrics are included
+    ```
+
+    See [Plugins & integrations](/plugins/overview) for the full list of available plugins.
+  </Accordion>
+
+  <Accordion title="config.environments">
+    `environments` lets you define named sets of configuration overrides. Switch between them at run time with `--environment`.
+
+    ```yaml
+    config:
+      target: "https://api.example.com"
+      environments:
+        staging:
+          target: "https://staging.example.com"
+          phases:
+            - duration: 30
+              arrivalRate: 5
+        production:
+          target: "https://api.example.com"
+          phases:
+            - duration: 300
+              arrivalRate: 100
+    ```
+
+    Run against staging:
+
+    ```bash
+    artillery run --environment staging my-test.yml
+    ```
+
+    Any field you set inside an environment overrides the corresponding top-level value for that run. Fields not mentioned in the environment block are inherited from the top level.
+  </Accordion>
+
+  <Accordion title="config.processor">
+    `processor` points to a CommonJS (`.js`) or ES module (`.mjs`) file that exports JavaScript functions. These functions can be referenced by name in hooks such as `beforeScenario`, `afterScenario`, `beforeRequest`, and `afterResponse`.
+
+    ```yaml
+    config:
+      processor: "./helpers.js"
+    ```
+
+    ```javascript helpers.js
+    module.exports = { generateToken };
+
+    function generateToken(context, events, done) {
+      context.vars.token = `tok-${Date.now()}`;
+      return done();
+    }
+    ```
+
+    Reference the function in a scenario:
+
+    ```yaml
+    scenarios:
+      - beforeScenario: "generateToken"
+        flow:
+          - get:
+              url: "/dashboard"
+              headers:
+                Authorization: "Bearer {{ token }}"
+    ```
+
+    See [Payloads and variables](/config/payloads-and-variables) for more hook patterns.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## scenarios section
+
+`scenarios` is an array of scenario objects. Each VU is assigned one scenario according to its `weight`, then executes that scenario's `flow` steps from top to bottom.
+
+<AccordionGroup>
+  <Accordion title="Scenario name and weight">
+    `name` labels the scenario in Artillery's output. `weight` controls how often a scenario is picked relative to others.
+
+    ```yaml
+    scenarios:
+      - name: "Homepage visit"
+        weight: 8
+        flow:
+          - get:
+              url: "/"
+
+      - name: "Account creation"
+        weight: 2
+        flow:
+          - post:
+              url: "/signup"
+              json:
+                email: "user-{{ $randomString(6) }}@example.com"
+    ```
+
+    In this example, 80% of VUs run "Homepage visit" and 20% run "Account creation". Weights are relative — what matters is the ratio, not the absolute values.
+
+    If you omit `weight`, it defaults to `1`. All scenarios without explicit weights are equally likely.
+  </Accordion>
+
+  <Accordion title="flow steps">
+    `flow` is an ordered list of steps that a VU executes. Steps run sequentially; each step must complete before the next begins.
+
+    **HTTP requests**
+
+    ```yaml
+    flow:
+      - get:
+          url: "/products"
+          headers:
+            Accept: "application/json"
+
+      - post:
+          url: "/cart"
+          json:
+            productId: 42
+            quantity: 1
+
+      - put:
+          url: "/cart/items/42"
+          json:
+            quantity: 2
+
+      - delete:
+          url: "/cart/items/42"
+    ```
+
+    **Think time**
+
+    Pause the VU for a given number of seconds to simulate a real user reading a page:
+
+    ```yaml
+    flow:
+      - get:
+          url: "/products"
+      - think: 3
+      - get:
+          url: "/products/42"
+    ```
+
+    **Loop**
+
+    Repeat a block of steps a fixed number of times, or over an array:
+
+    ```yaml
+    flow:
+      - loop:
+          - get:
+              url: "{{ url }}"
+          - think: 1
+        count: 10
+    ```
+
+    **Log**
+
+    Print a message to the console (useful for debugging):
+
+    ```yaml
+    flow:
+      - log: "Starting checkout for {{ email }}"
+    ```
+
+    **Function**
+
+    Call a JavaScript function from your `processor` module:
+
+    ```yaml
+    flow:
+      - function: "generateRandomTiming"
+      - get:
+          url: "/items?delay={{ timing }}"
+    ```
+  </Accordion>
+
+  <Accordion title="Capturing values from responses">
+    Use `capture` inside a request step to extract values from a response and store them as VU variables for later steps.
+
+    ```yaml
+    flow:
+      - post:
+          url: "/login"
+          json:
+            email: "{{ email }}"
+            password: "{{ password }}"
+          capture:
+            - json: "$.token"
+              as: "authToken"
+
+      - get:
+          url: "/profile"
+          headers:
+            Authorization: "Bearer {{ authToken }}"
+    ```
+
+    | Capture type | Example | What it extracts |
+    |---|---|---|
+    | `json` | `$.data.id` | JSONPath expression from a JSON response body |
+    | `regexp` | `id=([0-9]+)` | First capture group from a regex match on the response body |
+    | `header` | `x-request-id` | A response header value |
+    | `xpath` | `//user/id` | XPath expression from an XML response body |
+    | `selector` | `h1` | CSS selector from an HTML response body |
+
+    Set `as` to the variable name to store the captured value under.
+  </Accordion>
+
+  <Accordion title="beforeScenario and afterScenario hooks">
+    Run JavaScript functions before or after a scenario executes. These hooks fire once per VU per scenario run.
+
+    ```yaml
+    scenarios:
+      - name: "Authenticated flow"
+        beforeScenario: "login"
+        afterScenario: "cleanup"
+        flow:
+          - get:
+              url: "/dashboard"
+    ```
+
+    ```javascript helpers.js
+    module.exports = { login, cleanup };
+
+    async function login(context, events) {
+      // Fetch a token and store it in context
+      context.vars.authToken = await fetchToken(context.vars.email);
+    }
+
+    function cleanup(context, events, done) {
+      // Release resources or log results
+      return done();
+    }
+    ```
+
+    You can pass an array of function names to run multiple hooks in sequence:
+
+    ```yaml
+    beforeScenario:
+      - "loadUser"
+      - "generateToken"
+    ```
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## before and after sections
+
+In addition to scenario-level hooks, Artillery supports top-level `before` and `after` sections that run **once per test run** — not once per VU. Use them to seed test data or clean up after the test.
+
+```yaml
+before:
+  flow:
+    - function: "seedDatabase"
+
+scenarios:
+  - flow:
+      - get:
+          url: "/items"
+
+after:
+  flow:
+    - function: "teardownDatabase"
+```
+
+<Note>
+  `before` and `after` sections run as a single scenario execution, not as a load phase. They do not generate VUs.
+</Note>
+
+---
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Scenarios and phases" icon="chart-line" href="/config/scenarios-and-phases">
+    Detailed reference for load phases, virtual users, and scenario patterns.
+  </Card>
+  <Card title="Payloads and variables" icon="table" href="/config/payloads-and-variables">
+    Load CSV data, use built-in functions, and generate dynamic test data.
+  </Card>
+  <Card title="Custom metrics" icon="gauge" href="/config/custom-metrics">
+    Track business-level counters and histograms from within your test scripts.
+  </Card>
+  <Card title="HTTP protocol reference" icon="globe" href="/protocols/http">
+    Full reference for HTTP requests, captures, expectations, and authentication.
+  </Card>
+</CardGroup>

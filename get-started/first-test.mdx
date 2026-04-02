@@ -1,0 +1,133 @@
+---
+title: "Your first load test"
+description: "Write and run your first Artillery load test in under 5 minutes. Learn to read the output and save results."
+---
+
+This guide walks you through creating and running a load test against a real HTTP endpoint.
+
+<Steps>
+  <Step title="Create a test script">
+    Create a file called `my-first-test.yml` with the following content:
+
+    ```yaml my-first-test.yml
+    config:
+      target: "https://www.artillery.io"
+      phases:
+        - duration: 30
+          arrivalRate: 5
+          name: "Warm up"
+        - duration: 60
+          arrivalRate: 5
+          rampTo: 20
+          name: "Ramp up load"
+
+    scenarios:
+      - name: "Browse docs"
+        flow:
+          - get:
+              url: "/docs"
+          - think: 2
+          - get:
+              url: "/docs/get-started/first-test"
+    ```
+
+    This script:
+    - Targets `https://www.artillery.io`
+    - Runs a 30-second warm-up at 5 new virtual users per second
+    - Then ramps from 5 to 20 new virtual users per second over 60 seconds
+    - Each virtual user fetches `/docs`, waits 2 seconds, then fetches another page
+  </Step>
+
+  <Step title="Run the test">
+    ```bash
+    artillery run my-first-test.yml
+    ```
+
+    Artillery prints a live summary every 10 seconds as the test runs.
+  </Step>
+
+  <Step title="Read the output">
+    During the test you'll see periodic summaries like this:
+
+    ```
+    All VUs finished. Total time: 1 minute, 34 seconds
+
+    --------------------------------
+    Summary report @ 14:32:11(+0000)
+    --------------------------------
+
+    http.codes.200: ................................................................ 2847
+    http.request_rate: ............................................................. 29/sec
+    http.requests: ................................................................. 2847
+    http.response_time:
+      min: ......................................................................... 42
+      max: ......................................................................... 891
+      mean: ........................................................................ 118.4
+      median: ...................................................................... 98.1
+      p95: ......................................................................... 284.6
+      p99: ......................................................................... 512.3
+    http.responses: ................................................................ 2847
+    vusers.completed: .............................................................. 1423
+    vusers.created: ................................................................ 1424
+    vusers.created_by_name.Browse docs: ............................................ 1424
+    vusers.failed: ................................................................. 0
+    vusers.session_length:
+      min: ......................................................................... 2189.2
+      max: ......................................................................... 4892.1
+      mean: ........................................................................ 2801.6
+      median: ...................................................................... 2712.3
+      p95: ......................................................................... 3601.4
+      p99: ......................................................................... 4201.7
+    ```
+
+    Key metrics to watch:
+
+    | Metric | What it means |
+    |---|---|
+    | `http.request_rate` | Requests sent per second |
+    | `http.response_time.p95` | 95th percentile latency (ms) — 95% of requests were faster than this |
+    | `http.response_time.p99` | 99th percentile latency (ms) |
+    | `http.codes.200` | Count of HTTP 200 responses |
+    | `vusers.failed` | Virtual users that encountered an error |
+    | `vusers.session_length` | Total time for a virtual user to complete their scenario |
+  </Step>
+
+  <Step title="Save the JSON output">
+    Use `--output` to write test results to a JSON file for later analysis:
+
+    ```bash
+    artillery run --output report.json my-first-test.yml
+    ```
+
+    <Tip>
+      To visualize results with interactive charts and share them with your team, use [Artillery Cloud](https://app.artillery.io) by adding `--record --key $ARTILLERY_CLOUD_API_KEY` to your run command.
+    </Tip>
+  </Step>
+</Steps>
+
+## Override the target URL
+
+You can override the `target` in your test script at runtime without editing the file:
+
+```bash
+artillery run --target https://staging.example.com my-first-test.yml
+```
+
+This is useful for running the same test script against different environments.
+
+## What's next
+
+<CardGroup cols={2}>
+  <Card title="Test configuration" icon="sliders" href="/config/test-script">
+    Learn all the options available in the `config` and `scenarios` sections.
+  </Card>
+  <Card title="HTTP protocol" icon="globe" href="/protocols/http">
+    POST requests, headers, captures, and more for HTTP testing.
+  </Card>
+  <Card title="Cloud testing" icon="cloud" href="/cloud/overview">
+    Scale your test to thousands of virtual users on AWS Lambda.
+  </Card>
+  <Card title="Assertions with expect" icon="check" href="/plugins/expect">
+    Add response assertions to validate your API under load.
+  </Card>
+</CardGroup>

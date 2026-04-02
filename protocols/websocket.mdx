@@ -1,0 +1,308 @@
+---
+title: "WebSocket"
+description: "Load test WebSocket servers with Artillery's built-in WS engine. Send messages, wait for responses, capture values, and control the connection lifecycle."
+---
+
+Artillery ships with a built-in WebSocket engine. You can run pure WebSocket load tests without installing any extra packages.
+
+## Configure the WebSocket engine
+
+Set `engine: ws` on each scenario that uses WebSocket. The `config.target` must be a WebSocket URL (`ws://` or `wss://`):
+
+```yaml
+config:
+  target: "ws://localhost:8888"
+  phases:
+    - duration: 60
+      arrivalRate: 25
+
+scenarios:
+  - name: "basic_ws_test"
+    engine: ws
+    flow:
+      - send: "Hello, server!"
+```
+
+---
+
+## Connection lifecycle
+
+Each virtual user opens a WebSocket connection at the start of its scenario and closes it when the scenario finishes. Artillery handles the `open` and `close` events automatically.
+
+### Overriding the connection target
+
+By default, each virtual user connects to `config.target`. You can override the target URL for a specific scenario using `connect`:
+
+```yaml
+scenarios:
+  - engine: ws
+    flow:
+      - connect: "ws://other-host.example.com/stream"
+      - send: "subscribe"
+```
+
+`connect` can also be a template string: `connect: "ws://{{ host }}/stream"`.
+
+### Connection options (headers, subprotocols, TLS)
+
+Set global WebSocket options under `config.ws`:
+
+```yaml
+config:
+  target: "wss://api.example.com"
+  ws:
+    headers:
+      Authorization: "Bearer {{ token }}"
+    subprotocols:
+      - "chat"
+      - "v2"
+    rejectUnauthorized: false
+```
+
+---
+
+## Sending messages
+
+Use `send` to send a message to the server.
+
+### Sending a plain string
+
+```yaml
+flow:
+  - send: "ping"
+```
+
+### Sending a JSON object
+
+Provide a YAML mapping — Artillery serializes it to JSON automatically:
+
+```yaml
+flow:
+  - send:
+      type: "subscribe"
+      channel: "prices"
+      symbol: "AAPL"
+```
+
+### Sending a variable
+
+Use template syntax to send a value set earlier in the scenario:
+
+```yaml
+flow:
+  - send: "{{ message }}"
+```
+
+### Send with capture (send and wait)
+
+When you need to capture or match the response to a `send`, provide a `payload` key and the `capture`/`match` keys at the same level:
+
+```yaml
+flow:
+  - send:
+      payload: '{"action":"ping"}'
+      capture:
+        json: "$.status"
+        as: "serverStatus"
+```
+
+---
+
+## Waiting for messages
+
+Use `wait` to receive and optionally validate a message from the server without sending anything first. This is useful when the server pushes data unprompted.
+
+```yaml
+flow:
+  - wait:
+      capture:
+        json: "$.event"
+        as: "eventType"
+```
+
+You can also match an expected value:
+
+```yaml
+flow:
+  - wait:
+      match:
+        json: "$.status"
+        value: "ready"
+```
+
+### Timeout
+
+Both `send` (with capture/match) and `wait` respect a response timeout. The default is 10 seconds. Override it globally:
+
+```yaml
+config:
+  ws:
+    timeout: 30
+```
+
+If no message arrives within the timeout, the virtual user emits an error and the scenario ends.
+
+---
+
+## Capture and match
+
+`capture` and `match` in the WebSocket engine work the same way as in the HTTP engine.
+
+### Capture a JSON path
+
+```yaml
+- send:
+    payload: '{"action":"create","name":"room-1"}'
+    capture:
+      json: "$.roomId"
+      as: "roomId"
+```
+
+### Match an expected value
+
+```yaml
+- send:
+    payload: '{"action":"join","roomId":"{{ roomId }}"}'
+    match:
+      json: "$.result"
+      value: "joined"
+```
+
+### Capture with regexp
+
+```yaml
+- wait:
+    capture:
+      regexp: "session:([a-z0-9]+)"
+      group: 1
+      as: "sessionToken"
+```
+
+---
+
+## Think time
+
+Use `think` to pause a virtual user between steps (in seconds):
+
+```yaml
+flow:
+  - send: "subscribe"
+  - think: 2
+  - send: "unsubscribe"
+```
+
+---
+
+## Custom functions
+
+Use `function` to run JavaScript before or after WebSocket steps, or to construct dynamic payloads:
+
+```yaml
+config:
+  processor: "./my-functions.js"
+
+scenarios:
+  - engine: ws
+    flow:
+      - function: "createRandomScore"
+      - send: "{{ data }}"
+```
+
+```javascript
+// my-functions.js
+module.exports = { createRandomScore };
+
+function createRandomScore(userContext, _events, done) {
+  const data = {
+    timestamp: Date.now(),
+    score: Math.floor(Math.random() * 100)
+  };
+  userContext.vars.data = JSON.stringify(data);
+  return done();
+}
+```
+
+---
+
+## Full example
+
+The following test sends a plain string and then sends a dynamically generated JSON object using a processor function, mirroring the [artillery/examples/websockets](https://github.com/artilleryio/artillery/tree/main/examples/websockets) example:
+
+```yaml
+# test.yml
+config:
+  target: "ws://localhost:8888"
+  processor: "./my-functions.js"
+  phases:
+    - duration: 60
+      arrivalRate: 25
+
+scenarios:
+  - name: "sending_a_string"
+    engine: ws
+    flow:
+      - send: "Artillery"
+
+  - name: "sending_object_from_function"
+    engine: ws
+    flow:
+      - function: "createRandomScore"
+      - send: "{{ data }}"
+```
+
+```javascript
+// my-functions.js
+module.exports = { createRandomScore };
+
+function createRandomScore(userContext, _events, done) {
+  const data = {
+    timestamp: Date.now(),
+    score: Math.floor(Math.random() * 100)
+  };
+  userContext.vars.data = data;
+  return done();
+}
+```
+
+---
+
+## Proxy support
+
+To route WebSocket connections through an HTTP proxy, set `config.ws.proxy`:
+
+```yaml
+config:
+  ws:
+    proxy:
+      url: "http://proxy.example.com:8080"
+```
+
+---
+
+## Metrics emitted
+
+| Metric | Type | Description |
+|---|---|---|
+| `websocket.messages_sent` | counter | Total messages sent |
+| `websocket.messages_received` | counter | Total messages received |
+| `websocket.send_rate` | rate | Messages sent per second |
+| `websocket.receive_rate` | rate | Messages received per second |
+
+---
+
+## What's next
+
+<CardGroup cols={2}>
+  <Card title="Socket.io" icon="plug" href="/protocols/socketio">
+    Load test Socket.io servers with namespaces, acknowledgements, and event matching.
+  </Card>
+  <Card title="HTTP" icon="globe" href="/protocols/http">
+    Test HTTP APIs with GET, POST, capture, and more.
+  </Card>
+  <Card title="Payloads and variables" icon="database" href="/config/payloads-and-variables">
+    Drive WebSocket messages from CSV files and built-in random functions.
+  </Card>
+  <Card title="Plugins: expect" icon="check-circle" href="/plugins/expect">
+    Add functional assertions to your WebSocket load tests.
+  </Card>
+</CardGroup>

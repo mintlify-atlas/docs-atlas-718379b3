@@ -1,0 +1,160 @@
+---
+title: "Plugins & integrations overview"
+description: "Extend Artillery with plugins that add assertions, SLO checks, metric export, fake data, and more."
+---
+
+Artillery's plugin system lets you extend test behaviour without modifying your test scripts. Plugins hook into the Artillery lifecycle — before requests, after responses, when metrics are flushed, and when the test exits — so you can add assertions, set performance thresholds, publish metrics to external systems, and more.
+
+## How plugins work
+
+A plugin is a Node.js module that exports a `Plugin` class (or constructor function). Artillery instantiates the plugin once at startup, passing the full test script and an event emitter. From there the plugin can:
+
+- Read and modify the test script (add `beforeRequest` / `afterResponse` hooks, etc.)
+- Listen to lifecycle events such as `stats` and `done`
+- Emit custom counters and histograms back into Artillery's metrics engine
+- Register a `cleanup` function that Artillery calls before it exits
+
+## Enabling a plugin
+
+Add the plugin name under `config.plugins` in your test script. The value is a configuration object for that plugin; use an empty object `{}` if you have no extra settings to pass.
+
+```yaml artillery.yml
+config:
+  target: "https://example.com"
+  plugins:
+    expect: {}
+    ensure:
+      thresholds:
+        - http.response_time.p99: 250
+    publish-metrics:
+      - type: datadog
+        apiKey: "{{ $processEnvironment.DD_API_KEY }}"
+        tags:
+          - "env:production"
+```
+
+Artillery resolves plugin names by looking for a package named `artillery-plugin-<name>` in the Node.js module path. Built-in plugins are bundled with Artillery and are always available without a separate install.
+
+<Note>
+Plugin configuration can also live at the top level of `config` rather than inside `config.plugins`. For example, `config.ensure` and `config.apdex` are equivalent to `config.plugins.ensure` and `config.plugins.apdex`.
+</Note>
+
+## Built-in plugins
+
+The following plugins are bundled with Artillery and require no installation.
+
+<CardGroup cols={2}>
+  <Card title="Expect" icon="circle-check" href="/plugins/expect">
+    Add per-request assertions to HTTP scenarios. Use Artillery for functional testing and smoke tests in addition to load testing.
+  </Card>
+  <Card title="Ensure" icon="shield-check" href="/plugins/ensure">
+    Fail the test run when latency or error-rate thresholds are breached. Integrates with CI/CD via non-zero exit codes.
+  </Card>
+  <Card title="Publish metrics" icon="chart-line" href="/plugins/publish-metrics">
+    Stream live test metrics to Datadog, New Relic, Honeycomb, Prometheus, CloudWatch, Splunk, Dynatrace, Mixpanel, and more.
+  </Card>
+  <Card title="Apdex" icon="gauge" href="/plugins/overview#apdex">
+    Compute an Apdex score for your test run based on a configurable satisfaction threshold.
+  </Card>
+  <Card title="Fake data" icon="database" href="/plugins/overview#fake-data">
+    Inject realistic randomised test data into YAML scenarios using the [falso](https://ngneat.github.io/falso/docs) library.
+  </Card>
+  <Card title="Metrics by endpoint" icon="split" href="/plugins/overview#metrics-by-endpoint">
+    Break down latency and response-code metrics per URL instead of aggregating everything together.
+  </Card>
+  <Card title="Slack" icon="slack" href="/plugins/overview#slack">
+    Post a test summary to a Slack channel when the run completes, including VU counts, errors, and ensure check results.
+  </Card>
+</CardGroup>
+
+---
+
+## Apdex
+
+The `apdex` plugin calculates an [Apdex score](https://en.wikipedia.org/wiki/Apdex) after each test run. Apdex classifies every request as _satisfied_, _tolerated_, or _frustrated_ based on a threshold you configure, then produces a score between 0 and 1.
+
+```yaml
+config:
+  plugins:
+    apdex: {}
+  apdex:
+    threshold: 100   # milliseconds — requests under 100 ms are "satisfied"
+```
+
+Scores are printed to the console at the end of the run and made available to the `ensure` plugin for automated pass/fail checks.
+
+| Score range | Ranking     |
+|-------------|-------------|
+| 0.94 – 1.00 | Excellent   |
+| 0.85 – 0.93 | Good        |
+| 0.70 – 0.84 | Fair        |
+| 0.49 – 0.69 | Poor        |
+| 0.00 – 0.48 | Unacceptable|
+
+---
+
+## Fake data
+
+The `fake-data` plugin exposes [falso](https://ngneat.github.io/falso/docs) data-generation functions as template variables inside your YAML scenarios.
+
+```yaml
+config:
+  plugins:
+    fake-data: {}
+
+scenarios:
+  - flow:
+      - post:
+          url: "/users"
+          json:
+            name: "{{ $randFullName() }}"
+            email: "{{ $randEmail() }}"
+            city: "{{ $randCity() }}"
+```
+
+<Note>
+This plugin is experimental and under active development.
+</Note>
+
+---
+
+## Metrics by endpoint
+
+The `metrics-by-endpoint` plugin emits per-URL latency and response-code counters so you can see which endpoints are slow, rather than a single aggregated number.
+
+```yaml
+config:
+  plugins:
+    metrics-by-endpoint:
+      stripQueryString: true   # group /search?q=foo and /search?q=bar together
+```
+
+Metrics are published under the `plugins.metrics-by-endpoint` namespace, for example:
+
+- `plugins.metrics-by-endpoint./api/users.response_time`
+- `plugins.metrics-by-endpoint./api/users.codes.200`
+
+---
+
+## Slack
+
+The `slack` plugin sends a structured summary message to a Slack channel when the test run completes.
+
+```yaml
+config:
+  plugins:
+    slack:
+      webhookUrl: "{{ $processEnvironment.SLACK_WEBHOOK_URL }}"
+```
+
+The message includes VU counts, duration, errors, and — when the `ensure` plugin is also enabled — the result of each SLO check.
+
+---
+
+## Community plugins
+
+Artillery's plugin interface is public and stable. Community-maintained plugins include integrations for InfluxDB, HLS video streaming, fuzzing, and more. Search npm for packages with the `artillery-plugin-` prefix.
+
+## Writing your own plugin
+
+See the [Writing custom plugins](/plugins/writing-plugins) guide for a step-by-step walkthrough of the plugin API.

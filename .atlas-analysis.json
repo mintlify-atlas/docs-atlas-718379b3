@@ -1,0 +1,109 @@
+{
+  "projectType": "cli-tool",
+  "projectName": "Artillery",
+  "projectDescription": "Artillery is a modern, cloud-native load testing platform for HTTP, WebSocket, gRPC, GraphQL, and browser-based tests, with distributed execution on AWS Lambda, Fargate, and Azure.",
+  "theme": "aspen",
+  "primaryColor": "#848484",
+  "lightColor": "#0c0c0c",
+  "darkColor": "#e6e7ea",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "get-started/introduction",
+              "get-started/install",
+              "get-started/first-test"
+            ]
+          },
+          {
+            "group": "Test Configuration",
+            "pages": [
+              "config/test-script",
+              "config/scenarios-and-phases",
+              "config/payloads-and-variables",
+              "config/custom-metrics"
+            ]
+          },
+          {
+            "group": "Protocols",
+            "pages": [
+              "protocols/http",
+              "protocols/websocket",
+              "protocols/socketio",
+              "protocols/grpc",
+              "protocols/playwright"
+            ]
+          },
+          {
+            "group": "Cloud & Distributed Testing",
+            "pages": [
+              "cloud/overview",
+              "cloud/aws-lambda",
+              "cloud/aws-fargate",
+              "cloud/azure-aci"
+            ]
+          },
+          {
+            "group": "Plugins & Integrations",
+            "pages": [
+              "plugins/overview",
+              "plugins/expect",
+              "plugins/ensure",
+              "plugins/publish-metrics",
+              "plugins/writing-plugins"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Reference",
+        "groups": [
+          {
+            "group": "CLI Reference",
+            "pages": [
+              "reference/cli/run",
+              "reference/cli/quick",
+              "reference/cli/report"
+            ]
+          },
+          {
+            "group": "Configuration Reference",
+            "pages": [
+              "reference/config",
+              "reference/test-script-schema"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Distributed load testing on AWS Lambda, AWS Fargate, and Azure ACI with zero infrastructure setup",
+    "Load testing with real headless browsers using Playwright",
+    "Support for HTTP, WebSocket, Socket.io, gRPC, GraphQL, and more",
+    "Powerful workload modeling with phases, arrival rates, and ramp-up patterns",
+    "Plugin system for custom engines, reporters, and extensions",
+    "Built-in integrations with Datadog, New Relic, Honeycomb, Prometheus, and OpenTelemetry",
+    "Functional testing and SLO enforcement with expect and ensure plugins",
+    "Dynamic payloads from CSV, Redis, and custom data sources"
+  ],
+  "publicApiSurface": [
+    "artillery run <script>",
+    "artillery quick --count <n> --num <n> <url>",
+    "artillery report <json-file>",
+    "artillery run --platform aws:lambda <script>",
+    "artillery run --platform aws:ecs <script>",
+    "artillery run --platform az:aci <script>",
+    "Plugin API: engine class with createScenario() and createSession()",
+    "config.phases[] - arrivalRate, rampTo, duration, pause",
+    "config.payload - CSV data source configuration",
+    "scenarios[].flow[] - HTTP request steps with captures and assertions",
+    "plugins.artillery-plugin-expect - response assertions",
+    "plugins.artillery-plugin-ensure - SLO threshold checks",
+    "plugins.artillery-plugin-publish-metrics - metrics export to Datadog/OTEL/etc"
+  ]
+}

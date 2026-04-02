@@ -1,0 +1,201 @@
+---
+title: "Ensure plugin — SLO checks"
+description: "Define performance thresholds and SLO checks that fail the test run with a non-zero exit code when breached."
+---
+
+The `ensure` plugin evaluates performance thresholds at the end of a test run. If any threshold is exceeded, Artillery exits with a non-zero exit code (`1`), making it easy to fail CI/CD pipelines when SLOs are not met.
+
+## Enable the plugin
+
+Add `ensure` to `config.plugins` (or as a top-level `config.ensure` key, which is equivalent):
+
+```yaml artillery.yml
+config:
+  target: "https://api.example.com"
+  plugins:
+    ensure: {}
+  ensure:
+    thresholds:
+      - http.response_time.p99: 250
+      - http.response_time.p95: 100
+```
+
+<Note>
+You can place threshold configuration directly under `config.ensure` rather than inside `config.plugins.ensure`. Both locations are supported.
+</Note>
+
+---
+
+## Threshold checks
+
+Use `thresholds` to check that a metric stays **below** a maximum value. Each entry maps a metric name to its maximum allowed value.
+
+```yaml
+ensure:
+  thresholds:
+    - http.response_time.p99: 250    # p99 latency must be under 250 ms
+    - http.response_time.p95: 100    # p95 latency must be under 100 ms
+    - http.response_time.median: 50  # median latency must be under 50 ms
+```
+
+The metric name follows Artillery's internal naming scheme:
+
+| Metric | Meaning |
+|--------|---------|
+| `http.response_time.min` | Minimum response time (ms) |
+| `http.response_time.median` | Median (p50) response time (ms) |
+| `http.response_time.p95` | 95th-percentile response time (ms) |
+| `http.response_time.p99` | 99th-percentile response time (ms) |
+| `http.response_time.max` | Maximum response time (ms) |
+| `vusers.created` | Total virtual users started |
+| `vusers.completed` | Total virtual users that completed successfully |
+| `http.request_rate` | Requests per second |
+
+---
+
+## Condition checks
+
+Use `conditions` for more expressive boolean expressions. Conditions use the [filtrex](https://github.com/m93a/filtrex) expression language and have access to all Artillery metrics by name.
+
+```yaml
+ensure:
+  conditions:
+    - expression: "http.response_time.p99 < 500"
+      strict: true
+    - expression: "vusers.completed > 100"
+      strict: false   # optional — won't fail the run, but is logged
+```
+
+Setting `strict: false` marks a check as optional. It will be logged as a failure but will not cause a non-zero exit code.
+
+---
+
+## Error-rate check
+
+Use `maxErrorRate` to set a maximum acceptable percentage of virtual users that did not complete successfully:
+
+```yaml
+ensure:
+  maxErrorRate: 1   # fail if more than 1% of VUs do not complete
+```
+
+The error rate is computed as `(vusers.created - vusers.completed) / vusers.created * 100`.
+
+---
+
+## Full example
+
+This example is drawn from the `examples/automated-checks/` directory in the Artillery repository. It combines a three-phase load profile with automated Apdex scoring and ensure checks:
+
+<CodeGroup>
+
+```yaml load-test-with-automated-checks.yml
+config:
+  target: http://asciiart.artillery.io:8080
+  phases:
+    - duration: 60
+      arrivalRate: 1
+      rampTo: 5
+      name: Warm up phase
+    - duration: 60
+      arrivalRate: 5
+      rampTo: 10
+      name: Ramp up load
+    - duration: 30
+      arrivalRate: 10
+      rampTo: 30
+      name: Spike phase
+  plugins:
+    ensure: {}
+    apdex: {}
+    metrics-by-endpoint: {}
+  apdex:
+    threshold: 100
+  ensure:
+    thresholds:
+      - http.response_time.p99: 100
+      - http.response_time.p95: 75
+
+scenarios:
+  - flow:
+      - loop:
+          - get:
+              url: "/dino"
+          - get:
+              url: "/pony"
+          - get:
+              url: "/armadillo"
+        count: 100
+```
+
+</CodeGroup>
+
+Run it:
+
+```bash
+artillery run load-test-with-automated-checks.yml
+echo "Exit code: $?"
+```
+
+At the end of the run, Artillery prints each check result:
+
+```
+Checks:
+
+ok: http.response_time.p99 < 100
+fail: http.response_time.p95 < 75
+```
+
+A `fail` line causes Artillery to exit with code `1`.
+
+---
+
+## Legacy shorthand keys
+
+For convenience, `ensure` supports shorthand keys that map directly to `http.response_time.*` percentiles. These are equivalent to `thresholds` entries and are always strict.
+
+```yaml
+ensure:
+  p99: 250     # equivalent to thresholds: [{http.response_time.p99: 250}]
+  p95: 100
+  median: 50
+  max: 1000
+```
+
+<Warning>
+The shorthand keys are considered legacy. Prefer `thresholds` or `conditions` in new test scripts for clarity.
+</Warning>
+
+---
+
+## Using ensure in CI/CD
+
+Because `ensure` causes Artillery to exit with code `1` on threshold failure, you can use it directly in CI pipelines:
+
+```yaml .github/workflows/load-test.yml
+- name: Run load test
+  run: artillery run load-test.yml
+
+- name: Check exit code
+  run: |
+    if [ $? -ne 0 ]; then
+      echo "Load test failed SLO checks"
+      exit 1
+    fi
+```
+
+Or more simply, just let the non-zero exit code propagate — most CI systems fail the job automatically.
+
+<Tip>
+Combine `ensure` with the [`publish-metrics` plugin](/plugins/publish-metrics) to both fail the pipeline and send results to your observability platform in the same run.
+</Tip>
+
+---
+
+## Disabling ensure checks
+
+Set the `ARTILLERY_DISABLE_ENSURE` environment variable to skip all checks without removing them from the script. This is useful for running the same script in development without blocking on SLO checks.
+
+```bash
+ARTILLERY_DISABLE_ENSURE=true artillery run load-test.yml
+```

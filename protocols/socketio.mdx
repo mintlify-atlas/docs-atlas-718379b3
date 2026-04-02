@@ -1,0 +1,307 @@
+---
+title: "Socket.io"
+description: "Load test Socket.io servers with Artillery's built-in Socket.io engine. Emit events, validate responses, handle acknowledgements, and work with namespaces."
+---
+
+Artillery ships with a built-in Socket.io engine that wraps [socket.io-client](https://socket.io/docs/v4/client-api/). Use it to load test Socket.io servers including namespaces, acknowledgement callbacks, and event-based response validation.
+
+## Configure the Socket.io engine
+
+Set `engine: socketio` on each scenario. The `config.target` is the Socket.io server URL:
+
+```yaml
+config:
+  target: "http://localhost:8080"
+  phases:
+    - duration: 60
+      arrivalRate: 25
+
+scenarios:
+  - name: "basic_emit"
+    engine: socketio
+    flow:
+      - emit:
+          channel: "message"
+          data: "Hello from Artillery"
+```
+
+### Global Socket.io client options
+
+Pass any [socket.io-client options](https://socket.io/docs/v4/client-options/) under `config.socketio`:
+
+```yaml
+config:
+  target: "http://localhost:8080"
+  socketio:
+    transports:
+      - websocket
+    auth:
+      token: "{{ authToken }}"
+    reconnection: false
+```
+
+---
+
+## Emitting events
+
+Use `emit` to send an event to the server. Provide a `channel` (the event name) and optional `data`:
+
+```yaml
+flow:
+  - emit:
+      channel: "chat message"
+      data: "Hello!"
+```
+
+`data` can be a string, number, or a YAML mapping that Artillery serializes to JSON:
+
+```yaml
+flow:
+  - emit:
+      channel: "create_room"
+      data:
+        name: "lobby-{{ $randomString() }}"
+        private: false
+```
+
+You can also emit using the positional array form (passing multiple arguments):
+
+```yaml
+flow:
+  - emit:
+      - "join"
+      - "room-42"
+      - "{{ username }}"
+```
+
+---
+
+## Waiting for a response event
+
+Use `response` to listen for an event on a specific channel after emitting. Artillery waits for the event to arrive and optionally validates the data:
+
+```yaml
+flow:
+  - emit:
+      channel: "echo"
+      data: "Hello from Artillery"
+    response:
+      channel: "echoResponse"
+      data: "Hello from Artillery"
+```
+
+`response.data` is the expected payload. Artillery checks for a partial match:
+
+- **String**: passes if the received string includes the expected substring.
+- **Object**: passes if the received object deep-equals the expected object (excluding Artillery-internal keys).
+- **Array**: passes if the received data deep-equals the expected array.
+
+### Capturing a value from the response
+
+Use `capture` or `match` inside `response` to extract or assert on fields:
+
+```yaml
+flow:
+  - emit:
+      channel: "get_user"
+      data:
+        id: "{{ userId }}"
+    response:
+      channel: "user_data"
+      capture:
+        json: "$.email"
+        as: "userEmail"
+```
+
+The `json` expression is JSONPath. The captured value is available as `{{ userEmail }}` in subsequent steps.
+
+---
+
+## Acknowledgement callbacks
+
+When the server responds via the Socket.io acknowledgement callback mechanism, use `acknowledge` instead of `response`:
+
+```yaml
+flow:
+  - emit:
+      channel: "userDetails"
+    acknowledge:
+      match:
+        json: "$.0.name"
+        value: "Artillery"
+```
+
+`$.0` refers to the first argument passed to the acknowledgement callback.
+
+You can also capture a value from the acknowledgement:
+
+```yaml
+flow:
+  - emit:
+      channel: "create_session"
+      data:
+        userId: "{{ userId }}"
+    acknowledge:
+      capture:
+        json: "$.0.sessionId"
+        as: "sessionId"
+```
+
+---
+
+## Namespaces
+
+To emit on a Socket.io namespace, set `namespace` on the step. Artillery opens a separate connection to each unique namespace:
+
+```yaml
+flow:
+  - namespace: /personalised
+    emit:
+      channel: "echo"
+      data: "Hello from Artillery"
+    response:
+      channel: "echoResponse"
+      data: "Hello from Artillery"
+```
+
+You can override Socket.io options per-scenario using the `socketio` key at the scenario level:
+
+```yaml
+scenarios:
+  - name: "admin_flow"
+    engine: socketio
+    socketio:
+      auth:
+        role: "admin"
+    flow:
+      - namespace: /admin
+        emit:
+          channel: "list_users"
+        response:
+          channel: "user_list"
+          capture:
+            json: "$.0"
+            as: "firstUser"
+```
+
+---
+
+## Think time
+
+Insert pauses between steps with `think` (value in seconds):
+
+```yaml
+flow:
+  - emit:
+      channel: "subscribe"
+      data: "prices"
+  - think: 5
+  - emit:
+      channel: "unsubscribe"
+      data: "prices"
+```
+
+---
+
+## HTTP steps inside a Socket.io scenario
+
+Because the Socket.io engine extends the HTTP engine, you can mix HTTP requests and Socket.io emits in the same scenario. HTTP steps use the same `config.target`:
+
+```yaml
+scenarios:
+  - engine: socketio
+    flow:
+      - post:
+          url: "/api/login"
+          json:
+            username: "alice"
+            password: "s3cr3t"
+          capture:
+            json: "$.token"
+            as: "authToken"
+      - emit:
+          channel: "authenticate"
+          data: "{{ authToken }}"
+        acknowledge:
+          match:
+            json: "$.0.status"
+            value: "authenticated"
+```
+
+---
+
+## Full example
+
+The following test mirrors the [artillery/examples/socket-io](https://github.com/artilleryio/artillery/tree/main/examples/socket-io) example:
+
+```yaml
+# socket-io.yml
+config:
+  target: "http://localhost:8080"
+  phases:
+    - duration: 60
+      arrivalRate: 25
+
+scenarios:
+  - name: "emit_and_validate_response"
+    engine: socketio
+    flow:
+      - namespace: /personalised
+        emit:
+          channel: "echo"
+          data: "Hello from Artillery"
+        response:
+          channel: "echoResponse"
+          data: "Hello from Artillery"
+
+  - name: "emit_and_validate_acknowledgment"
+    engine: socketio
+    flow:
+      - namespace: /personalised
+        emit:
+          channel: "userDetails"
+        acknowledge:
+          match:
+            json: "$.0.name"
+            value: "Artillery"
+```
+
+---
+
+## Response timeout
+
+If no matching response or acknowledgement arrives within the timeout window, Artillery records an error and ends the scenario. The default timeout is 10 seconds. Override it:
+
+```yaml
+config:
+  timeout: 30
+```
+
+---
+
+## Metrics emitted
+
+| Metric | Type | Description |
+|---|---|---|
+| `socketio.emit` | counter | Total events emitted |
+| `socketio.emit_rate` | rate | Events emitted per second |
+| `socketio.response_time` | histogram | Time from emit to response (ms) |
+
+---
+
+## What's next
+
+<CardGroup cols={2}>
+  <Card title="WebSocket" icon="bolt" href="/protocols/websocket">
+    Load test raw WebSocket servers without the Socket.io layer.
+  </Card>
+  <Card title="HTTP" icon="globe" href="/protocols/http">
+    Test REST and GraphQL APIs with Artillery's HTTP engine.
+  </Card>
+  <Card title="Payloads and variables" icon="database" href="/config/payloads-and-variables">
+    Parameterize Socket.io events with CSV data and built-in functions.
+  </Card>
+  <Card title="Plugins: expect" icon="check-circle" href="/plugins/expect">
+    Add functional assertions to Socket.io scenarios.
+  </Card>
+</CardGroup>

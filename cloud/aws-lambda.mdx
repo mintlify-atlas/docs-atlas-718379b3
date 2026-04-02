@@ -1,0 +1,365 @@
+---
+title: "Run tests on AWS Lambda"
+description: "Distribute Artillery load tests across many AWS Lambda functions for fast, serverless, pay-per-invocation load generation."
+---
+
+AWS Lambda is the fastest way to get a distributed Artillery test running in the cloud. Artillery packages your test script, creates a Lambda function backed by its own container image, and invokes one function per worker. There is no cluster or container registry to manage in your account — Artillery handles everything automatically.
+
+## How it works
+
+1. Artillery zips your test script and dependencies and uploads the bundle to an S3 bucket it creates on first run (`artilleryio-test-data-<account-id>`).
+2. It creates (or reuses) a Lambda function named `artilleryio-v<version>-<arch>-<config-hash>`. The function is built from a prebuilt container image hosted in Artillery's ECR registry at `248481025674.dkr.ecr.<region>.amazonaws.com/artillery-worker`.
+3. It creates a FIFO SQS queue named `artilleryio_test_metrics_<test-id>.fifo` and invokes each Lambda worker asynchronously.
+4. Workers download the test bundle from S3, run the Artillery test, and stream metrics back to the coordinator via SQS.
+5. When all workers finish, Artillery deletes the SQS queue and (unless `RETAIN_LAMBDA=false` is unset) removes the Lambda function.
+
+## Prerequisites
+
+- Artillery installed globally: `npm install -g artillery`
+- AWS credentials configured (see [Credentials](#aws-credentials))
+- The IAM principal you use must have the [required permissions](#iam-permissions)
+
+## Quick start
+
+```bash
+# Run my-test.yml on Lambda with default settings (1 worker, us-east-1)
+artillery run --platform aws:lambda my-test.yml
+
+# 10 parallel workers in eu-west-1
+artillery run --platform aws:lambda \
+  --platform-opt region=eu-west-1 \
+  --platform-opt count=10 \
+  my-test.yml
+```
+
+You can also use the `run:lambda` alias command, which accepts shorthand flags:
+
+```bash
+artillery run:lambda --region us-east-1 --count 10 my-test.yml
+```
+
+## Setup
+
+<Steps>
+  <Step title="Install Artillery">
+    Install Artillery globally with npm:
+
+    ```bash
+    npm install -g artillery
+    ```
+
+    Verify the installation:
+
+    ```bash
+    artillery version
+    ```
+  </Step>
+
+  <Step title="Configure AWS credentials">
+    Artillery uses the standard AWS credential chain. Choose one of:
+
+    <Tabs>
+      <Tab title="Environment variables">
+        ```bash
+        export AWS_ACCESS_KEY_ID=AKIA...
+        export AWS_SECRET_ACCESS_KEY=...
+        export AWS_REGION=us-east-1
+        ```
+      </Tab>
+      <Tab title="~/.aws/credentials">
+        ```ini
+        [default]
+        aws_access_key_id = AKIA...
+        aws_secret_access_key = ...
+        region = us-east-1
+        ```
+      </Tab>
+      <Tab title="IAM role (EC2 / CI)">
+        If you run Artillery from an EC2 instance, ECS task, or a CI system with
+        IAM OIDC federation (e.g. GitHub Actions), Artillery automatically picks
+        up the attached role — no explicit credentials needed.
+      </Tab>
+    </Tabs>
+  </Step>
+
+  <Step title="Attach the required IAM policy">
+    The IAM principal (user or role) that runs Artillery needs permission to
+    create and invoke Lambda functions, manage SQS queues, and read/write the
+    S3 test-data bucket. See [IAM permissions](#iam-permissions) for the full
+    policy. A CloudFormation template that provisions the exact required role is
+    available at:
+
+    ```
+    packages/artillery/lib/platform/aws/iam-cf-templates/aws-iam-lambda-cf-template.yml
+    ```
+  </Step>
+
+  <Step title="Run your first distributed test">
+    ```bash
+    artillery run --platform aws:lambda \
+      --platform-opt region=us-east-1 \
+      --platform-opt count=5 \
+      my-test.yml
+    ```
+
+    Artillery prints progress to your terminal and displays aggregated results
+    when the test completes, including an estimated cost:
+
+    ```
+    λ Preparing AWS Lambda function...
+     - Lambda function: artilleryio-v2-5-0-arm64-a1b2c3d4
+     - Region: us-east-1
+     - AWS account: 123456789012
+
+    Estimated AWS Lambda cost for this test: $0.0023
+    ```
+  </Step>
+</Steps>
+
+## AWS credentials
+
+Artillery resolves credentials using the standard AWS SDK v3 chain:
+
+1. `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` environment variables
+2. `~/.aws/credentials` and `~/.aws/config` files (supports named profiles via `AWS_PROFILE`)
+3. EC2 instance metadata / ECS task role / EKS service account (IRSA)
+4. AWS SSO credentials cached by `aws sso login`
+
+## IAM permissions
+
+The IAM principal that executes `artillery run --platform aws:lambda` needs the following permissions. A ready-to-deploy CloudFormation template (`aws-iam-lambda-cf-template.yml`) is included in the Artillery repository.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CreateOrGetLambdaRole",
+      "Effect": "Allow",
+      "Action": ["iam:CreateRole", "iam:GetRole", "iam:PassRole", "iam:AttachRolePolicy"],
+      "Resource": "arn:aws:iam::<account>:role/artilleryio-default-lambda-role-*"
+    },
+    {
+      "Sid": "CreateLambdaPolicy",
+      "Effect": "Allow",
+      "Action": ["iam:CreatePolicy"],
+      "Resource": "arn:aws:iam::<account>:policy/artilleryio-lambda-policy-*"
+    },
+    {
+      "Sid": "SQSPermissions",
+      "Effect": "Allow",
+      "Action": ["sqs:*"],
+      "Resource": "arn:aws:sqs:*:<account>:artilleryio*"
+    },
+    {
+      "Sid": "SQSListQueues",
+      "Effect": "Allow",
+      "Action": ["sqs:ListQueues"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "LambdaPermissions",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:InvokeFunction",
+        "lambda:CreateFunction",
+        "lambda:DeleteFunction",
+        "lambda:GetFunctionConfiguration"
+      ],
+      "Resource": "arn:aws:lambda:*:<account>:function:artilleryio-*"
+    },
+    {
+      "Sid": "EcrPullImagePermissions",
+      "Effect": "Allow",
+      "Action": ["ecr:GetDownloadUrlForLayer", "ecr:BatchGetImage"],
+      "Resource": "arn:aws:ecr:*:248481025674:repository/artillery-worker"
+    },
+    {
+      "Sid": "S3Permissions",
+      "Effect": "Allow",
+      "Action": [
+        "s3:CreateBucket", "s3:DeleteObject", "s3:GetObject",
+        "s3:PutObject", "s3:ListBucket",
+        "s3:GetLifecycleConfiguration", "s3:PutLifecycleConfiguration"
+      ],
+      "Resource": [
+        "arn:aws:s3:::artilleryio-test-data-*",
+        "arn:aws:s3:::artilleryio-test-data-*/*"
+      ]
+    }
+  ]
+}
+```
+
+<Note>
+  Artillery creates a second IAM role for the Lambda function itself
+  (`artilleryio-default-lambda-role-20230116`) on first run. This role needs
+  `AWSLambdaBasicExecutionRole`, `AWSLambdaVPCAccessExecutionRole`, and scoped
+  SQS/S3 access. Artillery creates it automatically if the principal has the
+  `iam:CreateRole` permission above.
+</Note>
+
+## Platform options
+
+Pass platform-specific options with `--platform-opt key=value`. You can repeat the flag for multiple options.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `region` | `us-east-1` | AWS region to run workers in |
+| `count` | `1` | Number of parallel Lambda workers |
+| `memory-size` | `4096` | Memory in MB for each worker (128–10240) |
+| `architecture` | `arm64` | CPU architecture: `arm64` or `x86_64` |
+| `lambda-role-arn` | _(auto-created)_ | ARN of an existing IAM role for the Lambda function |
+| `subnet-ids` | _(none)_ | Comma-separated VPC subnet IDs (enables VPC mode) |
+| `security-group-ids` | _(none)_ | Comma-separated security group IDs (required with `subnet-ids`) |
+
+### Examples
+
+```bash
+# Run in eu-central-1 with 20 workers and 2 GB memory
+artillery run --platform aws:lambda \
+  --platform-opt region=eu-central-1 \
+  --platform-opt count=20 \
+  --platform-opt memory-size=2048 \
+  my-test.yml
+
+# Use x86_64 architecture instead of arm64
+artillery run --platform aws:lambda \
+  --platform-opt architecture=x86_64 \
+  my-test.yml
+
+# Run workers inside a VPC
+artillery run --platform aws:lambda \
+  --platform-opt subnet-ids=subnet-0a1b2c3d,subnet-0e4f5a6b \
+  --platform-opt security-group-ids=sg-0123456789abcdef0 \
+  my-test.yml
+
+# Use an existing IAM role instead of letting Artillery create one
+artillery run --platform aws:lambda \
+  --platform-opt lambda-role-arn=arn:aws:iam::123456789012:role/my-lambda-role \
+  my-test.yml
+```
+
+### Using the `run:lambda` alias
+
+The `run:lambda` (or `run lambda`) sub-command accepts shorthand flags that map directly to platform options:
+
+```bash
+artillery run:lambda \
+  --region us-east-1 \
+  --count 10 \
+  --memory-size 4096 \
+  --architecture arm64 \
+  my-test.yml
+```
+
+## Memory and CPU
+
+Lambda allocates CPU proportionally to the memory setting. Artillery's `memoryToVCPU` mapping (from source):
+
+| Memory (MB) | Approximate vCPU |
+|-------------|-----------------|
+| < 832 | 0.5 |
+| 832 – 3008 | 2 |
+| 3009 – 5307 | 3 |
+| 5308 – 7076 | 4 |
+| 7077 – 8845 | 5 |
+| ≥ 8846 | 6 |
+
+The default of 4096 MB gives approximately 3 vCPU per worker, which is suitable for most HTTP load tests. Playwright-based tests may need more memory.
+
+## Lambda function lifecycle
+
+Artillery creates a Lambda function with a name derived from your Artillery version, architecture, and a hash of the memory/VPC configuration:
+
+```
+artilleryio-v2-5-0-arm64-<md5-hash>
+```
+
+This means:
+- A function is **reused** across test runs with identical settings (no cold-start penalty on repeat runs).
+- Changing `memory-size`, `subnet-ids`, or `security-group-ids` creates a new function.
+- The Lambda function is deleted at the end of the test by default. Set the environment variable `RETAIN_LAMBDA=true` to keep it.
+
+The Lambda function has a hard timeout of **900 seconds (15 minutes)** — the AWS Lambda maximum. Each worker invocation must complete within this window.
+
+## Timeout considerations
+
+<Warning>
+  AWS Lambda has a maximum execution timeout of 15 minutes per invocation. If
+  your test script has phases that together exceed 15 minutes, the workers will
+  be forcibly terminated by AWS before they finish.
+
+  For tests longer than 15 minutes, use [AWS Fargate](/cloud/aws-fargate)
+  instead.
+</Warning>
+
+For tests that are close to the 15-minute limit, consider using multiple shorter phases or splitting the test into multiple runs.
+
+## VPC mode
+
+If your target service is inside a VPC, pass `subnet-ids` and `security-group-ids` to place the Lambda workers in the same VPC:
+
+```bash
+artillery run --platform aws:lambda \
+  --platform-opt subnet-ids=subnet-abc,subnet-def \
+  --platform-opt security-group-ids=sg-0123456789 \
+  my-test.yml
+```
+
+<Note>
+  VPC-attached Lambda functions take longer to become ready (Artillery waits up
+  to 4 minutes instead of 2 minutes for non-VPC functions). This is normal and
+  due to the time AWS takes to attach the ENI.
+</Note>
+
+When VPC mode is active, make sure:
+- The subnets have a route to the internet (NAT gateway) so workers can reach S3 and SQS.
+- The security group allows outbound HTTPS (443) to AWS service endpoints.
+
+## Cost considerations
+
+Lambda pricing is based on GB-seconds of compute time. After each test run, Artillery prints an estimated cost:
+
+```
+Estimated AWS Lambda cost for this test: $0.0031
+```
+
+The estimate is calculated as:
+
+```
+cost = (price_per_GB_sec * memory_GB) * worker_count * duration_sec
+```
+
+Prices vary by region and architecture. `arm64` (Graviton) is approximately 20% cheaper than `x86_64`. The default 4096 MB / `arm64` configuration in `us-east-1` costs approximately $0.0000167 per GB-second.
+
+<Tip>
+  For cost-effective distributed testing, use `arm64` architecture (the default)
+  and keep worker count and memory sized to your actual concurrency needs.
+  10 workers × 4 GB running for 5 minutes costs roughly $0.04 in most regions.
+</Tip>
+
+## Passing secrets and environment variables
+
+Use `--dotenv` to pass a `.env` file to workers. Variables in the file are available inside your test scripts:
+
+```bash
+artillery run --platform aws:lambda \
+  --dotenv .env.production \
+  --count 10 \
+  my-test.yml
+```
+
+## Recording results to Artillery Cloud
+
+Add `--record` and your Artillery Cloud API key to send results to [cloud.artillery.io](https://cloud.artillery.io):
+
+```bash
+artillery run --platform aws:lambda \
+  --count 10 \
+  --record \
+  --key $ARTILLERY_CLOUD_API_KEY \
+  my-test.yml
+```
+
+Or set `ARTILLERY_CLOUD_API_KEY` in your environment to enable recording automatically.

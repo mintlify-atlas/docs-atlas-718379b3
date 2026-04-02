@@ -1,97 +1,93 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "Artillery — Cloud-Scale Load Testing"
+description: "The complete load testing platform. Test HTTP APIs, WebSocket, gRPC, GraphQL, and real browsers with Playwright. Scale to millions of requests on AWS Lambda, Fargate, or Azure — no infrastructure required."
 ---
 
-## Setting up
+Artillery is a modern, open-source load testing platform designed for engineering teams that need production-grade performance testing. Run tests locally or scale to cloud-native distributed execution in seconds.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Install & Quick Start" icon="rocket" href="/get-started/install">
+    Get Artillery installed and run your first load test in under 5 minutes.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Write Your First Test" icon="file-code" href="/get-started/first-test">
+    Learn how to write a test script and understand the results.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Protocols" icon="network-wired" href="/protocols/http">
+    HTTP, WebSocket, Socket.io, gRPC, GraphQL, and Playwright browser tests.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="Cloud Testing" icon="cloud" href="/cloud/overview">
+    Scale out on AWS Lambda, Fargate, or Azure ACI with zero infrastructure setup.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## What you can do with Artillery
 
-Everything you need to create world-class documentation.
+<CardGroup cols={3}>
+  <Card title="Load test APIs" icon="gauge-high" href="/protocols/http">
+    Send thousands of requests per second to HTTP APIs, REST, and GraphQL endpoints.
+  </Card>
+  <Card title="Browser load tests" icon="browser" href="/protocols/playwright">
+    Reuse Playwright scripts to run real browser tests under load.
+  </Card>
+  <Card title="WebSocket & realtime" icon="bolt" href="/protocols/websocket">
+    Test WebSocket servers, Socket.io apps, and other realtime protocols.
+  </Card>
+  <Card title="Distributed testing" icon="server" href="/cloud/aws-lambda">
+    Run coordinated distributed tests from multiple cloud workers simultaneously.
+  </Card>
+  <Card title="Functional testing" icon="check-circle" href="/plugins/expect">
+    Assert on response bodies, headers, and status codes as part of your load test.
+  </Card>
+  <Card title="Observability" icon="chart-line" href="/plugins/publish-metrics">
+    Export metrics to Datadog, New Relic, Honeycomb, Prometheus, and more.
+  </Card>
+</CardGroup>
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+## Get started in minutes
 
-## Need inspiration?
+<Steps>
+  <Step title="Install Artillery">
+    ```bash
+    npm install -g artillery
+    ```
+  </Step>
+  <Step title="Write a test script">
+    Create a YAML file describing your test scenario:
+    ```yaml my-test.yml
+    config:
+      target: "https://www.artillery.io"
+      phases:
+        - duration: 60
+          arrivalRate: 10
+    scenarios:
+      - flow:
+          - get:
+              url: "/docs"
+    ```
+  </Step>
+  <Step title="Run your test">
+    ```bash
+    artillery run my-test.yml
+    ```
+  </Step>
+  <Step title="View the results">
+    Artillery prints a real-time summary to the terminal, including request rate, latency percentiles, and error counts. Use `--output report.json` to save results for later analysis.
+  </Step>
+</Steps>
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+## Explore by topic
+
+<CardGroup cols={2}>
+  <Card title="Test configuration" icon="sliders" href="/config/test-script">
+    Understand config, scenarios, phases, and workload modeling options.
+  </Card>
+  <Card title="Plugins & integrations" icon="plug" href="/plugins/overview">
+    Extend Artillery with plugins for assertions, metrics export, and more.
+  </Card>
+  <Card title="CLI reference" icon="terminal" href="/reference/cli/run">
+    Full reference for all Artillery commands and flags.
+  </Card>
+  <Card title="Configuration reference" icon="book" href="/reference/config">
+    Complete reference for the test script configuration schema.
+  </Card>
+</CardGroup>

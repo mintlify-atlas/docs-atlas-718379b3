@@ -1,0 +1,653 @@
+---
+title: "Test script schema"
+description: "Full reference for the Artillery test script YAML structure, including config, scenarios, flow steps, captures, and assertions."
+---
+
+An Artillery test script is a YAML file with three top-level sections: `config`, `scenarios`, and optionally `before` and `after`. Artillery parses this file and uses it to drive load generation.
+
+## Annotated example
+
+```yaml
+config:
+  # Base URL for all relative request paths
+  target: https://api.example.com
+
+  # Load phases — how Artillery creates virtual users over time
+  phases:
+    - name: "Ramp up"
+      duration: 60
+      arrivalRate: 5
+      rampTo: 50
+    - name: "Sustained"
+      duration: 300
+      arrivalRate: 50
+
+  # Variables available to all VUs
+  variables:
+    apiVersion: v2
+
+  # CSV payload data
+  payload:
+    path: ./users.csv
+    fields: [username, password]
+
+  # Processor module for custom JS functions
+  processor: ./helpers.js
+
+  # Plugin configuration
+  plugins:
+    expect: {}
+
+# Run once before the main scenarios section
+before:
+  flow:
+    - post:
+        url: /auth/setup
+        json:
+          key: setup
+
+# One or more scenario definitions
+scenarios:
+  - name: "User login and browse"
+    weight: 3
+    flow:
+      - post:
+          url: /auth/login
+          json:
+            username: "{{ username }}"
+            password: "{{ password }}"
+          capture:
+            - json: "$.token"
+              as: authToken
+          expect:
+            - statusCode: 200
+      - get:
+          url: /api/{{ apiVersion }}/products
+          headers:
+            Authorization: "Bearer {{ authToken }}"
+          expect:
+            - statusCode: 200
+            - contentType: application/json
+      - think: 2
+      - log: "Finished browsing as {{ username }}"
+
+  - name: "Guest browse"
+    weight: 1
+    flow:
+      - get:
+          url: /api/{{ apiVersion }}/products/featured
+
+# Run once after all scenarios complete
+after:
+  flow:
+    - post:
+        url: /auth/teardown
+```
+
+## Top-level structure
+
+<ParamField body="config" type="object">
+  Test configuration: target, phases, variables, plugins, and engine settings. See the [Configuration reference](/reference/config) for the full `config` schema.
+</ParamField>
+
+<ParamField body="scenarios" type="object[]" required>
+  Array of scenario objects. Artillery picks a scenario for each virtual user based on `weight`. At least one scenario is required.
+</ParamField>
+
+<ParamField body="before" type="object">
+  A single scenario-like object whose `flow` runs once before the main `scenarios` section starts. Useful for global setup — for example, seeding test data or obtaining a shared token.
+
+  ```yaml
+  before:
+    flow:
+      - post:
+          url: /setup
+          json:
+            action: seed
+  ```
+</ParamField>
+
+<ParamField body="after" type="object">
+  A single scenario-like object whose `flow` runs once after all virtual users from `scenarios` have completed. Useful for teardown and cleanup.
+</ParamField>
+
+## Scenario object
+
+Each entry in the `scenarios` array is a scenario object.
+
+<ParamField body="name" type="string">
+  Human-readable name for the scenario. Shown in test output and Artillery Cloud. Certain plugins aggregate metrics by scenario name.
+</ParamField>
+
+<ParamField body="weight" type="number" default="1">
+  Relative probability that this scenario is selected for a virtual user. Scenarios are selected in proportion to their weights. For example, weight `3` and `1` means the first scenario runs ~75% of the time.
+</ParamField>
+
+<ParamField body="engine" type="string" default="http">
+  Protocol engine to use for this scenario. Accepted values: `http` (default), `ws` or `websocket`, `socketio`, `playwright`. Custom engines installed via plugins are also supported.
+</ParamField>
+
+<ParamField body="flow" type="array" required>
+  Ordered list of flow steps the virtual user executes. See [Flow steps](#flow-steps) below.
+</ParamField>
+
+<ParamField body="beforeScenario" type="string | string[]">
+  Name of one or more processor functions to run before this scenario starts. Functions receive `(context, events, done)`.
+
+  ```yaml
+  beforeScenario: setupUserContext
+  # or multiple:
+  beforeScenario:
+    - loadUserData
+    - setupUserContext
+  ```
+</ParamField>
+
+<ParamField body="afterScenario" type="string | string[]">
+  Name of one or more processor functions to run after this scenario completes.
+</ParamField>
+
+## Flow steps
+
+Flow steps are the individual actions a virtual user performs inside a scenario. They execute sequentially.
+
+### HTTP steps
+
+HTTP flow steps are available when `engine` is `http` (the default) or is omitted.
+
+<ParamField body="get" type="object">
+  Perform an HTTP GET request.
+
+  <Expandable title="get properties">
+    <ParamField body="url" type="string" required>
+      Request URL. Relative URLs are resolved against `config.target`. Supports template variables: `/api/users/{{ userId }}`.
+    </ParamField>
+
+    <ParamField body="headers" type="object">
+      Request headers as a key-value map. Merged with any defaults set in `config.http.defaults.headers`.
+    </ParamField>
+
+    <ParamField body="qs" type="object">
+      Query string parameters as a key-value map, appended to the URL.
+    </ParamField>
+
+    <ParamField body="cookie" type="object">
+      Cookies to send with this request.
+    </ParamField>
+
+    <ParamField body="auth" type="object">
+      HTTP Basic authentication credentials.
+
+      <Expandable title="auth properties">
+        <ParamField body="user" type="string">Username.</ParamField>
+        <ParamField body="pass" type="string">Password.</ParamField>
+      </Expandable>
+    </ParamField>
+
+    <ParamField body="followRedirect" type="boolean">
+      Set to `false` to disable automatic redirect following. Artillery follows redirects by default.
+    </ParamField>
+
+    <ParamField body="gzip" type="boolean" default="true">
+      Set `Accept-Encoding: gzip` and automatically decompress gzip responses.
+    </ParamField>
+
+    <ParamField body="ifTrue" type="string">
+      A JavaScript expression. The request only executes when this expression evaluates to truthy. Example: `"userType === 'admin'"`.
+    </ParamField>
+
+    <ParamField body="capture" type="object | object[]">
+      Extract values from the response and store them as variables. See [Capture](#capture) below.
+    </ParamField>
+
+    <ParamField body="expect" type="object | object[]">
+      Assert conditions about the response. See [Expect assertions](#expect-assertions) below.
+    </ParamField>
+
+    <ParamField body="beforeRequest" type="string | string[]">
+      Processor function(s) to call before this request is sent.
+    </ParamField>
+
+    <ParamField body="afterResponse" type="string | string[]">
+      Processor function(s) to call after the response is received.
+    </ParamField>
+
+    <ParamField body="name" type="string">
+      Descriptive name for this request. Some plugins and features use this name instead of the URL when reporting metrics.
+    </ParamField>
+  </Expandable>
+
+  ```yaml
+  - get:
+      url: /api/v1/users/{{ userId }}
+      headers:
+        Authorization: "Bearer {{ token }}"
+      capture:
+        - json: "$.name"
+          as: userName
+      expect:
+        - statusCode: 200
+  ```
+</ParamField>
+
+<ParamField body="post" type="object">
+  Perform an HTTP POST request. Supports all properties from `get`, plus a request body.
+
+  <Expandable title="Body types">
+    <ParamField body="json" type="any">
+      Send a JSON body. Sets `Content-Type: application/json` automatically.
+
+      ```yaml
+      - post:
+          url: /api/users
+          json:
+            name: "{{ name }}"
+            email: "{{ email }}"
+      ```
+    </ParamField>
+
+    <ParamField body="body" type="string">
+      Send a raw string body.
+    </ParamField>
+
+    <ParamField body="form" type="object">
+      Send a URL-encoded form body (`application/x-www-form-urlencoded`).
+    </ParamField>
+
+    <ParamField body="formData" type="object">
+      Send a multipart form body (`multipart/form-data`). Supports file uploads.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="put" type="object">
+  Perform an HTTP PUT request. Supports all properties from `post`, including body types.
+</ParamField>
+
+<ParamField body="patch" type="object">
+  Perform an HTTP PATCH request. Supports all properties from `post`, including body types.
+</ParamField>
+
+<ParamField body="delete" type="object">
+  Perform an HTTP DELETE request. Supports all properties from `post`, including body types.
+</ParamField>
+
+### Utility steps
+
+<ParamField body="think" type="number">
+  Pause the virtual user for the given number of seconds. Use this to simulate realistic user think time between actions. Supports fractional values such as `0.5`.
+
+  You can add jitter to all `think` pauses globally via `config.http.defaults.think.jitter`.
+
+  ```yaml
+  - think: 2
+  - think: 0.5
+  ```
+</ParamField>
+
+<ParamField body="function" type="string">
+  Call a named function exported from the processor module. The function receives `(context, events, done)`. Use `done()` when the function is complete.
+
+  ```yaml
+  - function: generateOrderId
+  ```
+
+  The corresponding processor function:
+
+  ```javascript
+  module.exports = { generateOrderId };
+
+  function generateOrderId(context, events, done) {
+    context.vars.orderId = `order-${Date.now()}`;
+    return done();
+  }
+  ```
+</ParamField>
+
+<ParamField body="log" type="string">
+  Print a message to the console during the test run. Supports template variables.
+
+  ```yaml
+  - log: "Virtual user {{ $uuid }} starting checkout"
+  ```
+</ParamField>
+
+<ParamField body="loop" type="array">
+  Repeat a sequence of flow steps a fixed number of times or over an array of values.
+
+  <Expandable title="loop properties">
+    <ParamField body="loop" type="array" required>
+      Array of flow steps to repeat.
+    </ParamField>
+
+    <ParamField body="count" type="number">
+      Number of times to repeat the loop.
+    </ParamField>
+
+    <ParamField body="over" type="string | string[]">
+      Variable name containing an array, or an inline array of values. The loop runs once for each value, with the current value available as `$loopElement`.
+    </ParamField>
+
+    <ParamField body="whileTrue" type="string">
+      A JavaScript expression. The loop continues while this expression is truthy.
+    </ParamField>
+  </Expandable>
+
+  ```yaml
+  # Fixed count loop
+  - loop:
+      - get:
+          url: /api/items/{{ $loopElement }}
+    over:
+      - item-1
+      - item-2
+      - item-3
+
+  # Loop N times
+  - loop:
+      - post:
+          url: /api/events
+          json:
+            type: click
+    count: 10
+  ```
+</ParamField>
+
+## Capture
+
+Capture extracts values from responses and stores them as variables for use in subsequent steps.
+
+<ParamField body="capture" type="object | object[]">
+  Define one or more captures on an HTTP request.
+
+  <Expandable title="Capture properties shared by all types">
+    <ParamField body="as" type="string" required>
+      Variable name to store the captured value in. Access it later as `{{ variableName }}`.
+    </ParamField>
+
+    <ParamField body="strict" type="boolean">
+      When `true`, fail the request if the capture expression matches nothing. Overrides `config.http.defaults.strictCapture` for this specific capture.
+    </ParamField>
+  </Expandable>
+
+  <Expandable title="JSON capture">
+    Extracts a value from a JSON response body using a [JSONPath](https://goessner.net/articles/JsonPath/) expression.
+
+    <ParamField body="json" type="string">
+      JSONPath expression, e.g. `"$.user.id"` or `"$.items[0].name"`.
+    </ParamField>
+
+    ```yaml
+    capture:
+      - json: "$.token"
+        as: authToken
+      - json: "$.user.id"
+        as: userId
+    ```
+  </Expandable>
+
+  <Expandable title="XPath capture">
+    Extracts a value from an XML or HTML response body using an XPath expression.
+
+    <ParamField body="xpath" type="string">
+      XPath expression, e.g. `"//title/text()"`.
+    </ParamField>
+
+    ```yaml
+    capture:
+      - xpath: "//h1/text()"
+        as: pageTitle
+    ```
+  </Expandable>
+
+  <Expandable title="Regexp capture">
+    Extracts a value from the raw response body using a regular expression.
+
+    <ParamField body="regexp" type="string">
+      Regular expression pattern. The first capturing group is used by default.
+    </ParamField>
+
+    <ParamField body="group" type="number | string">
+      Capture group index (integer) or name (string) to extract. Defaults to group 1.
+    </ParamField>
+
+    ```yaml
+    capture:
+      - regexp: "token=([a-zA-Z0-9]+)"
+        as: sessionToken
+    ```
+  </Expandable>
+
+  <Expandable title="Header capture">
+    Extracts the value of a response header.
+
+    <ParamField body="header" type="string">
+      Response header name (case-insensitive), e.g. `"x-request-id"`.
+    </ParamField>
+
+    ```yaml
+    capture:
+      - header: x-request-id
+        as: requestId
+    ```
+  </Expandable>
+
+  <Expandable title="CSS selector capture">
+    Extracts a value from an HTML response body using a CSS selector (powered by [Cheerio](https://cheerio.js.org/)).
+
+    <ParamField body="selector" type="string">
+      CSS selector expression, e.g. `"h1.title"`.
+    </ParamField>
+
+    <ParamField body="attr" type="string">
+      Attribute to read from the matched element. When omitted, the element's text content is captured.
+    </ParamField>
+
+    <ParamField body="index" type="number | string">
+      Zero-based index of the matched element to use, or `"last"` / `"random"`. Defaults to the first match.
+    </ParamField>
+
+    ```yaml
+    capture:
+      - selector: "meta[name='csrf-token']"
+        attr: content
+        as: csrfToken
+    ```
+  </Expandable>
+</ParamField>
+
+## Expect assertions
+
+Expect assertions validate conditions about a response. They require the `expect` plugin (`plugins.expect: {}`). Failed assertions are recorded as errors.
+
+<ParamField body="expect" type="object | object[]">
+  One or more assertion objects on an HTTP request step.
+
+  <Expandable title="statusCode">
+    <ParamField body="statusCode" type="number | string | array">
+      Assert the response status code. Pass a single code or an array of acceptable codes.
+
+      ```yaml
+      expect:
+        - statusCode: 200
+        - statusCode: [200, 201, 204]
+      ```
+    </ParamField>
+  </Expandable>
+
+  <Expandable title="notStatusCode">
+    <ParamField body="notStatusCode" type="number | string | array">
+      Assert the response status code is **not** the given value or any value in a list.
+
+      ```yaml
+      expect:
+        - notStatusCode: 500
+        - notStatusCode: [401, 403]
+      ```
+    </ParamField>
+  </Expandable>
+
+  <Expandable title="contentType">
+    <ParamField body="contentType" type="string">
+      Assert that the `Content-Type` response header matches the given value (partial match).
+
+      ```yaml
+      expect:
+        - contentType: application/json
+      ```
+    </ParamField>
+  </Expandable>
+
+  <Expandable title="hasProperty">
+    <ParamField body="hasProperty" type="string">
+      Assert that the parsed JSON response body has the given property (using dot notation).
+
+      ```yaml
+      expect:
+        - hasProperty: data.userId
+      ```
+    </ParamField>
+  </Expandable>
+
+  <Expandable title="notHasProperty">
+    <ParamField body="notHasProperty" type="string">
+      Assert that the parsed JSON response body does **not** have the given property.
+    </ParamField>
+  </Expandable>
+
+  <Expandable title="equals">
+    <ParamField body="equals" type="string[]">
+      Assert that two or more values are equal. Each element in the array is a template expression or literal value.
+
+      ```yaml
+      expect:
+        - equals:
+            - "{{ responseStatus }}"
+            - "active"
+      ```
+    </ParamField>
+  </Expandable>
+
+  <Expandable title="hasHeader">
+    <ParamField body="hasHeader" type="string">
+      Assert that the response includes the given header.
+
+      ```yaml
+      expect:
+        - hasHeader: x-request-id
+      ```
+    </ParamField>
+  </Expandable>
+
+  <Expandable title="headerEquals">
+    <ParamField body="headerEquals" type="string[]">
+      Assert that a response header has a specific value. Pass a two-element array: `[headerName, expectedValue]`.
+
+      ```yaml
+      expect:
+        - headerEquals:
+            - content-type
+            - application/json; charset=utf-8
+      ```
+    </ParamField>
+  </Expandable>
+
+  <Expandable title="matchesRegexp">
+    <ParamField body="matchesRegexp" type="string">
+      Assert that the raw response body matches the given regular expression.
+
+      ```yaml
+      expect:
+        - matchesRegexp: '"status"\s*:\s*"ok"'
+      ```
+    </ParamField>
+  </Expandable>
+
+  <Expandable title="cdnHit">
+    <ParamField body="cdnHit" type="boolean">
+      Assert the presence of a CDN cache-hit header (e.g., `x-cache: HIT`). Set to `true` to assert a cache hit, `false` to assert a miss.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+## Built-in template variables
+
+In addition to variables defined in `config.variables` and captured from responses, Artillery provides these built-in template variables:
+
+| Variable | Description |
+|----------|-------------|
+| `$uuid` | A randomly generated UUID v4 for the current virtual user |
+| `$randomNumber(min, max)` | A random integer between `min` and `max` (inclusive) |
+| `$randomString(length)` | A random alphanumeric string of the given length |
+| `$timestamp` | Current Unix timestamp in milliseconds |
+| `$env.VAR_NAME` | The value of an OS environment variable |
+| `$loopElement` | Current element when looping with `over` |
+
+## Complete scenario examples
+
+<CodeGroup>
+
+```yaml HTTP authentication flow
+scenarios:
+  - name: "Login and fetch profile"
+    flow:
+      - post:
+          url: /auth/token
+          json:
+            username: "{{ username }}"
+            password: "{{ password }}"
+          capture:
+            - json: "$.access_token"
+              as: token
+          expect:
+            - statusCode: 200
+            - hasProperty: access_token
+      - get:
+          url: /api/me
+          headers:
+            Authorization: "Bearer {{ token }}"
+          expect:
+            - statusCode: 200
+            - contentType: application/json
+      - think: 1
+      - get:
+          url: /api/me/orders
+          headers:
+            Authorization: "Bearer {{ token }}"
+          qs:
+            limit: 10
+            offset: 0
+          capture:
+            - json: "$.items[0].id"
+              as: firstOrderId
+```
+
+```yaml Loop with variable injection
+scenarios:
+  - name: "Create multiple items"
+    flow:
+      - function: generateItems
+      - loop:
+          - post:
+              url: /api/items
+              json:
+                name: "Item {{ $loopElement }}"
+                sku: "SKU-{{ $randomString(8) }}"
+              expect:
+                - statusCode: 201
+        over: "{{ itemNames }}"
+      - think: 2
+```
+
+```yaml WebSocket scenario
+scenarios:
+  - name: "WebSocket chat"
+    engine: ws
+    flow:
+      - send: '{"type":"join","room":"general"}'
+      - think: 1
+      - send: '{"type":"message","text":"Hello from Artillery!"}'
+      - think: 5
+```
+
+</CodeGroup>

@@ -1,0 +1,293 @@
+---
+title: "Run tests on Azure Container Instances"
+description: "Distribute Artillery load tests across Azure Container Instances (ACI) to generate load from Azure regions or target Azure-hosted services."
+---
+
+Azure Container Instances lets you run Artillery workers as ephemeral containers in any Azure region without managing VMs or a container orchestrator. Each worker is an independent ACI container group that downloads your test bundle from Azure Blob Storage and streams metrics back via Azure Queue Storage.
+
+<Warning>
+  **Commercial license required for production use.**
+
+  The Azure ACI integration is licensed under the [Business Source License 1.1
+  (BUSL-1.1)](https://spdx.org/licenses/BUSL-1.1.html). Non-evaluation use in
+  production requires a commercial Artillery license. Load tests are limited to
+  a maximum of **5 workers** without a valid license.
+
+  Contact [Artillery Sales](https://www.artillery.io/contact) or see
+  [https://docs.art/az/license](https://docs.art/az/license) for licensing
+  details.
+</Warning>
+
+## How it works
+
+1. Artillery packages your test script and dependencies and uploads the bundle to an Azure Blob Storage container you provide.
+2. It creates an Azure Queue Storage queue to collect worker metrics.
+3. It launches one ACI container group per worker, passing the queue URL, blob container name, and test arguments as environment variables.
+4. Workers download the bundle from Blob Storage, run the Artillery test, and stream metrics back to the coordinator via Azure Queue Storage.
+5. When all workers finish, Artillery deletes the queue and removes all container groups it created.
+
+## Prerequisites
+
+- Artillery installed globally: `npm install -g artillery`
+- An Azure subscription
+- An Azure service principal or managed identity with the [required permissions](#azure-permissions)
+- An Azure Blob Storage account and container
+- An Azure Resource Group to host the container instances
+
+## Quick start
+
+```bash
+# Set required credentials
+export AZURE_CLIENT_ID=<service-principal-client-id>
+export AZURE_TENANT_ID=<azure-tenant-id>
+export AZURE_CLIENT_SECRET=<service-principal-secret>
+export AZURE_SUBSCRIPTION_ID=<subscription-id>
+
+# Set required Azure resources
+export AZURE_STORAGE_ACCOUNT=myartillerystorage
+export AZURE_STORAGE_BLOB_CONTAINER=artillery-tests
+export AZURE_RESOURCE_GROUP=artillery-rg
+
+# Run with 5 workers in eastus
+artillery run --platform az:aci \
+  --platform-opt count=5 \
+  --platform-opt region=eastus \
+  my-test.yml
+```
+
+You can also use the `run:aci` alias:
+
+```bash
+artillery run:aci --region eastus --count 5 my-test.yml
+```
+
+## Setup
+
+<Steps>
+  <Step title="Install Artillery">
+    ```bash
+    npm install -g artillery
+    ```
+  </Step>
+
+  <Step title="Create an Azure service principal">
+    Create a service principal with the Azure CLI and note the output values:
+
+    ```bash
+    az ad sp create-for-rbac \
+      --name "artillery-load-testing" \
+      --role Contributor \
+      --scopes /subscriptions/<subscription-id>/resourceGroups/<resource-group>
+    ```
+
+    The command outputs a JSON object. Map the fields to environment variables:
+
+    ```bash
+    export AZURE_CLIENT_ID=<appId>
+    export AZURE_TENANT_ID=<tenant>
+    export AZURE_CLIENT_SECRET=<password>
+    export AZURE_SUBSCRIPTION_ID=<subscription-id>
+    ```
+
+    <Note>
+      The `Contributor` role on the resource group is sufficient for Artillery to
+      create and delete container groups, read/write Blob Storage, and manage
+      Queue Storage within that group. You can restrict permissions further — see
+      [Azure permissions](#azure-permissions).
+    </Note>
+  </Step>
+
+  <Step title="Create Azure storage resources">
+    Artillery needs a Blob Storage container for test bundles and uses Azure
+    Queue Storage for worker metrics. Both live in the same storage account.
+
+    ```bash
+    # Create a storage account (if you don't have one)
+    az storage account create \
+      --name myartillerystorage \
+      --resource-group artillery-rg \
+      --location eastus \
+      --sku Standard_LRS
+
+    # Create the blob container
+    az storage container create \
+      --name artillery-tests \
+      --account-name myartillerystorage
+
+    # Export the values for use with Artillery
+    export AZURE_STORAGE_ACCOUNT=myartillerystorage
+    export AZURE_STORAGE_BLOB_CONTAINER=artillery-tests
+    export AZURE_RESOURCE_GROUP=artillery-rg
+    ```
+  </Step>
+
+  <Step title="Run your first test">
+    ```bash
+    artillery run:aci \
+      --region eastus \
+      --count 3 \
+      my-test.yml
+    ```
+
+    Artillery prints progress as it creates containers:
+
+    ```
+    Tenant ID: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+    Subscription ID: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+    Storage account: myartillerystorage
+    Blob container: artillery-tests
+    Resource group: artillery-rg
+    Creating container instances...
+    Waiting for Azure ACI to create container instances...
+    Container instances have been created. Waiting for workers to start...
+    ```
+  </Step>
+</Steps>
+
+## Azure credentials
+
+Artillery uses `DefaultAzureCredential` from `@azure/identity`, which tries credential sources in this order:
+
+1. **Service principal environment variables** — `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_CLIENT_SECRET` (or `AZURE_CLIENT_CERTIFICATE_PATH`)
+2. **Workload identity** (Azure Kubernetes Service)
+3. **Managed identity** — when running on an Azure VM, App Service, or other Azure-hosted resource with a managed identity assigned
+4. **Azure CLI credentials** — from `az login`
+5. **Azure Developer CLI credentials** — from `azd auth login`
+
+For CI environments, the service principal approach (option 1) is most portable.
+
+### Required environment variables
+
+| Variable | Flag equivalent | Required | Description |
+|----------|----------------|----------|-------------|
+| `AZURE_CLIENT_ID` | — | Yes | Service principal application (client) ID |
+| `AZURE_TENANT_ID` | `--tenant-id` | Yes | Azure Active Directory tenant ID |
+| `AZURE_CLIENT_SECRET` | — | Yes | Service principal secret (or use cert) |
+| `AZURE_SUBSCRIPTION_ID` | `--subscription-id` | Yes | Azure subscription ID |
+| `AZURE_STORAGE_ACCOUNT` | `--storage-account` | Yes | Azure Storage account name |
+| `AZURE_STORAGE_BLOB_CONTAINER` | `--blob-container` | Yes | Blob container name for test bundles |
+| `AZURE_RESOURCE_GROUP` | `--resource-group` | Yes | Resource group to create containers in |
+
+All variables can alternatively be supplied as CLI flags to `run:aci` or as `--platform-opt` values to `run --platform az:aci`.
+
+## Azure permissions
+
+The service principal needs the following permissions on the resource group:
+
+| Resource type | Required actions |
+|---------------|-----------------|
+| Container groups (`Microsoft.ContainerInstance/containerGroups`) | `read`, `write`, `delete` |
+| Storage blobs (`Microsoft.Storage/storageAccounts/blobServices/containers/blobs`) | `read`, `write`, `delete` |
+| Storage queues (`Microsoft.Storage/storageAccounts/queueServices/queues`) | `read`, `write`, `delete`, `process` |
+
+The built-in `Contributor` role on the resource group covers all of these. For a least-privilege setup, create a custom role with exactly these data-plane and management-plane actions scoped to your storage account and resource group.
+
+## Platform options
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `region` | `eastus` | Azure region for container instances |
+| `count` | `1` | Number of ACI worker containers |
+| `cpu` | `4` | CPU cores per worker (1–4) |
+| `memory` | `8` | Memory in GB per worker (1–16) |
+| `tenant-id` | `$AZURE_TENANT_ID` | Azure tenant ID |
+| `subscription-id` | `$AZURE_SUBSCRIPTION_ID` | Azure subscription ID |
+| `storage-account` | `$AZURE_STORAGE_ACCOUNT` | Storage account name |
+| `blob-container` | `$AZURE_STORAGE_BLOB_CONTAINER` | Blob container name |
+| `resource-group` | `$AZURE_RESOURCE_GROUP` | Resource group name |
+
+### Supported regions
+
+```
+australiacentral, australiacentral2, australiaeast, australiasoutheast,
+brazilsouth, canadacentral, canadaeast, centralindia, centralus,
+eastasia, eastus, eastus2, francecentral, francesouth,
+germanynorth, germanywestcentral, israelcentral, italynorth,
+japaneast, japanwest, jioindiawest, koreacentral, koreasouth,
+mexicocentral, northcentralus, northeurope, norwayeast, norwaywest,
+polandcentral, qatarcentral, southafricanorth, southafricawest,
+southcentralus, southeastasia, southindia, spaincentral,
+swedencentral, switzerlandnorth, switzerlandwest, uaecentral, uaenorth,
+uksouth, ukwest, westcentralus, westeurope, westindia, westus, westus2
+```
+
+## Examples
+
+```bash
+# Run with platform options as flags (run:aci alias)
+artillery run:aci \
+  --region westeurope \
+  --count 10 \
+  --cpu 2 \
+  --memory 4 \
+  my-test.yml
+
+# Run with platform options via --platform-opt
+artillery run --platform az:aci \
+  --platform-opt region=southeastasia \
+  --platform-opt count=5 \
+  --platform-opt storage-account=mystore \
+  --platform-opt blob-container=tests \
+  --platform-opt resource-group=artillery-rg \
+  --platform-opt tenant-id=$AZURE_TENANT_ID \
+  --platform-opt subscription-id=$AZURE_SUBSCRIPTION_ID \
+  my-test.yml
+
+# Pass environment variables to workers via dotenv
+artillery run:aci \
+  --region eastus \
+  --count 5 \
+  --dotenv .env.staging \
+  my-test.yml
+```
+
+## License check
+
+When you request more than 5 workers, Artillery verifies your Artillery Cloud license before launching any containers. If no valid license is found, the test is aborted with:
+
+```
++--------------------------------------------------+
+| License for Azure integration not found          |
+|                                                  |
+| Load tests on Azure are limited to a maximum of  |
+| 5 workers without a valid license.               |
+| See https://docs.art/az/license for more details |
++--------------------------------------------------+
+```
+
+Pass your Artillery Cloud API key via `--key` or the `ARTILLERY_CLOUD_API_KEY` environment variable to authenticate the license check.
+
+## Worker container details
+
+Each worker runs the `public.ecr.aws/d8a4z9o5/artillery-worker` container image (x86_64 architecture). Containers are created in the resource group you specify, with names in the format:
+
+```
+artillery-test-<timestamp>-<test-run-id>-<index>
+```
+
+Workers are deleted automatically at the end of the test. To keep containers for debugging, set:
+
+```bash
+export RETAIN_CONTAINER_INSTANCES=true
+```
+
+## Monitoring and debugging
+
+Container logs are available in the Azure portal under your resource group → Container instances → `artillery-test-*` → Containers → Logs.
+
+Direct link to container groups in the Azure portal:
+
+```
+https://portal.azure.com/#view/HubsExtension/BrowseResource/resourceType/Microsoft.ContainerInstance%2FcontainerGroups
+```
+
+## Recording results to Artillery Cloud
+
+```bash
+artillery run:aci \
+  --region eastus \
+  --count 5 \
+  --record \
+  --key $ARTILLERY_CLOUD_API_KEY \
+  my-test.yml
+```

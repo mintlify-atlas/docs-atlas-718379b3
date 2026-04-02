@@ -1,0 +1,272 @@
+---
+title: "gRPC"
+description: "Load test gRPC services with Artillery using a custom engine or community plugin. Learn the custom engine pattern and how to integrate gRPC into your Artillery test scripts."
+---
+
+Artillery does not ship a built-in gRPC engine. gRPC support is available through community plugins or by writing a custom engine. This page explains how to approach gRPC load testing with Artillery, and shows the custom engine pattern you can follow to build or integrate one.
+
+<Note>
+  If you are looking for a ready-made solution, search npm for `artillery-engine-grpc` to find community-maintained packages. Evaluate the package's maintenance status and compatibility with your Artillery version before adopting it.
+</Note>
+
+---
+
+## Why Artillery for gRPC?
+
+Artillery's load modeling features — arrival rates, phases, ramp-up, payloads, variables, and cloud execution — apply to any custom engine, not just HTTP. Once you wrap your gRPC client in a custom engine, you get all of those features for free.
+
+---
+
+## The custom engine pattern
+
+A custom engine is a Node.js module that exports a class with two methods:
+
+- `createScenario(scenarioSpec, eventEmitter)` — returns an async function that Artillery calls for each virtual user.
+- `init()` (optional) — called once after the engine is instantiated, useful for async setup.
+
+```javascript
+// engine_grpc.js (simplified example)
+const grpc = require("@grpc/grpc-js");
+const protoLoader = require("@grpc/proto-loader");
+
+class GrpcEngine {
+  constructor(script) {
+    this.config = script.config;
+    const engineConfig = script.config.engines?.grpc || {};
+
+    const packageDef = protoLoader.loadSync(engineConfig.protoPath, {
+      keepCase: true,
+      longs: String,
+      enums: String,
+      defaults: true,
+      oneofs: true
+    });
+
+    this.proto = grpc.loadPackageDefinition(packageDef);
+  }
+
+  createScenario(scenarioSpec, ee) {
+    const config = this.config;
+    const engineConfig = config.engines?.grpc || {};
+    const proto = this.proto;
+
+    return async function scenario(initialContext, callback) {
+      ee.emit("started");
+
+      // Build the client for this virtual user
+      const ServiceClient =
+        proto[engineConfig.package][engineConfig.service];
+      const client = new ServiceClient(
+        config.target,
+        grpc.credentials.createInsecure()
+      );
+
+      try {
+        for (const step of scenarioSpec.flow) {
+          if (step.invoke) {
+            const { method, data } = step.invoke;
+            await new Promise((resolve, reject) => {
+              const startedAt = Date.now();
+              client[method](data, (err, response) => {
+                ee.emit("histogram", `grpc.response_time.${method}`, Date.now() - startedAt);
+                if (err) {
+                  ee.emit("error", err.message);
+                  return reject(err);
+                }
+                // Store response for capture
+                initialContext.vars.lastResponse = response;
+                ee.emit("counter", `grpc.calls.${method}`, 1);
+                resolve(response);
+              });
+            });
+          }
+        }
+        return callback(null, initialContext);
+      } catch (err) {
+        return callback(err, initialContext);
+      } finally {
+        client.close();
+      }
+    };
+  }
+}
+
+module.exports = GrpcEngine;
+```
+
+---
+
+## Registering a custom engine
+
+Point to the engine module in `config.engines` using a relative or absolute path:
+
+```yaml
+config:
+  target: "localhost:50051"
+  engines:
+    grpc: {}
+  processor: "./engine_grpc.js"
+```
+
+<Warning>
+  The `engines` key name must match the value you return when Artillery resolves custom engines. The exact mechanism depends on how you package the engine module. Consult the engine's own documentation for the correct registration approach.
+</Warning>
+
+For a self-contained custom engine shipped as part of your test project, you can load it via `config.processor` and register it programmatically in a `beforeScenario` hook — or structure it as a standalone npm package that Artillery discovers automatically via `require`.
+
+---
+
+## Test script structure
+
+Once your engine is wired up, your test script follows the same YAML structure as any other Artillery test:
+
+```yaml
+config:
+  target: "localhost:50051"
+  phases:
+    - duration: 60
+      arrivalRate: 50
+  engines:
+    grpc:
+      protoPath: "./protos/helloworld.proto"
+      package: "helloworld"
+      service: "Greeter"
+
+scenarios:
+  - name: "SayHello"
+    engine: grpc
+    flow:
+      - invoke:
+          method: "SayHello"
+          data:
+            name: "Artillery {{ $randomString() }}"
+```
+
+### With variables and multiple RPC calls
+
+```yaml
+config:
+  target: "localhost:50051"
+  phases:
+    - duration: 120
+      arrivalRate: 20
+      rampTo: 100
+  engines:
+    grpc:
+      protoPath: "./protos/users.proto"
+      package: "users"
+      service: "UserService"
+  variables:
+    userId:
+      - "user-001"
+      - "user-002"
+      - "user-003"
+
+scenarios:
+  - name: "user_lifecycle"
+    engine: grpc
+    flow:
+      - invoke:
+          method: "CreateUser"
+          data:
+            username: "{{ $randomString() }}"
+            email: "{{ $randomString() }}@example.com"
+      - think: 1
+      - invoke:
+          method: "GetUser"
+          data:
+            id: "{{ userId }}"
+```
+
+---
+
+## Emitting metrics from your engine
+
+Use the event emitter passed to `createScenario` to report standard Artillery metrics. Artillery aggregates these and includes them in the final report.
+
+```javascript
+// Count RPC calls
+ee.emit("counter", "grpc.calls.SayHello", 1);
+
+// Measure latency
+ee.emit("histogram", "grpc.response_time.SayHello", latencyMs);
+
+// Report errors
+ee.emit("error", "UNAVAILABLE: server not responding");
+```
+
+---
+
+## Streaming RPCs
+
+For server-streaming, client-streaming, or bidirectional streaming RPCs, the engine needs to manage the stream lifecycle within the scenario function:
+
+```javascript
+// Server-streaming example inside createScenario
+if (step.stream) {
+  const { method, data } = step.stream;
+  await new Promise((resolve, reject) => {
+    const call = client[method](data);
+    call.on("data", (chunk) => {
+      ee.emit("counter", `grpc.stream.chunks.${method}`, 1);
+      initialContext.vars.lastChunk = chunk;
+    });
+    call.on("end", resolve);
+    call.on("error", reject);
+  });
+}
+```
+
+---
+
+## TLS and authentication
+
+Pass TLS credentials when creating the client:
+
+```javascript
+const creds = grpc.credentials.createSsl(
+  fs.readFileSync("ca.crt"),
+  fs.readFileSync("client.key"),
+  fs.readFileSync("client.crt")
+);
+const client = new ServiceClient(config.target, creds);
+```
+
+For JWT or API key metadata:
+
+```javascript
+const meta = new grpc.Metadata();
+meta.add("authorization", `Bearer ${context.vars.token}`);
+client[method](data, meta, callback);
+```
+
+---
+
+## Running at scale
+
+Once you have a working local gRPC engine, you can distribute the test across multiple workers on AWS Lambda, Fargate, or Azure ACI exactly as you would any other Artillery test:
+
+```bash
+artillery run --count 10 grpc-test.yml
+```
+
+See the [cloud overview](/cloud/overview) for full instructions.
+
+---
+
+## What's next
+
+<CardGroup cols={2}>
+  <Card title="HTTP" icon="globe" href="/protocols/http">
+    Load test REST and GraphQL APIs with Artillery's built-in HTTP engine.
+  </Card>
+  <Card title="Writing plugins" icon="plug" href="/plugins/writing-plugins">
+    Learn the Artillery plugin and engine extension APIs in depth.
+  </Card>
+  <Card title="Cloud overview" icon="cloud" href="/cloud/overview">
+    Scale any Artillery test to cloud workers in seconds.
+  </Card>
+  <Card title="Custom metrics" icon="chart-bar" href="/config/custom-metrics">
+    Emit counters, histograms, and rates from your custom engine.
+  </Card>
+</CardGroup>

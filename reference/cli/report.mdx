@@ -1,0 +1,45 @@
+---
+title: "`artillery report` — deprecated"
+description: "The `artillery report` command is deprecated. Use Artillery Cloud to visualize and share test results."
+---
+
+<Warning>
+  `artillery report` is **deprecated and no longer supported**. Running it prints a notice and exits. Use [Artillery Cloud](https://app.artillery.io) to visualize test results, create custom reports, and share them with your team.
+</Warning>
+
+## Migration to Artillery Cloud
+
+Artillery Cloud provides richer reporting than the former local HTML report:
+
+- Interactive charts with zoom and filtering
+- Side-by-side comparison across test runs
+- Shareable links to specific runs
+- Annotations and notes on runs
+- Long-term metric history and trend analysis
+
+To record results to Artillery Cloud, add `--record` and `--key` to your `artillery run` command:
+
+```bash
+artillery run --record --key $ARTILLERY_CLOUD_API_KEY my-test.yml
+```
+
+You can also set the API key via the `ARTILLERY_CLOUD_API_KEY` environment variable to avoid passing it on the command line:
+
+```bash
+export ARTILLERY_CLOUD_API_KEY=your_key_here
+artillery run --record my-test.yml
+```
+
+See the [Artillery Cloud overview](/cloud/overview) for full setup instructions.
+
+## Saving raw JSON output
+
+Use `artillery run --output` to save the raw JSON results file. This file can be used for custom post-processing or integration with your own tooling:
+
+```bash
+artillery run --output report.json my-test.yml
+```
+
+<Tip>
+  See [`artillery run --output`](/reference/cli/run) for the full flag reference.
+</Tip>

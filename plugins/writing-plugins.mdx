@@ -1,0 +1,306 @@
+---
+title: "Writing custom plugins"
+description: "Build your own Artillery plugin using the plugin API to hook into test lifecycle events, modify scenarios, and emit custom metrics."
+---
+
+Artillery plugins are Node.js modules that hook into the test lifecycle. You can use them to add custom hooks to every scenario, emit extra metrics, integrate with external services, or automate cleanup tasks.
+
+## Plugin API overview
+
+A plugin is a Node.js module that exports a `Plugin` constructor (a regular `function` or `class`). When Artillery starts, it instantiates your plugin once on the main thread, passing two arguments:
+
+- **`script`** — the full, parsed test script object (the entire YAML converted to a JavaScript object). You can read _and modify_ this object.
+- **`events`** — an `EventEmitter` that Artillery uses to broadcast lifecycle events.
+
+```javascript
+module.exports.Plugin = MyPlugin;
+
+function MyPlugin(script, events) {
+  // access config:
+  const config = script.config.plugins['my-plugin'];
+
+  // subscribe to metrics:
+  events.on('stats', (report) => {
+    console.log('rps:', report.rates['http.request_rate']);
+  });
+}
+```
+
+### Available events
+
+| Event | When fired | Payload |
+|-------|-----------|---------|
+| `stats` | Every ~10 seconds during the run | `StatsReport` object with counters, rates, and summaries |
+| `done` | After all VUs finish (legacy) | Final `StatsReport` |
+| `phaseStarted` | When a load phase begins | Phase config object |
+| `phaseCompleted` | When a load phase ends | Phase config object |
+
+For the `beforeExit` extension point (which receives the aggregated final report), use `global.artillery.ext`:
+
+```javascript
+global.artillery.ext({
+  ext: 'beforeExit',
+  method: async (data) => {
+    console.log('Total requests:', data.report.counters['http.codes.200']);
+  }
+});
+```
+
+---
+
+## Attaching scenario hooks
+
+Plugins typically extend every scenario by injecting hook functions. The lifecycle hooks available on a scenario are:
+
+| Hook | When called |
+|------|------------|
+| `beforeScenario` | Before the scenario's flow begins |
+| `afterScenario` | After the scenario's flow completes (or errors) |
+| `beforeRequest` | Before each HTTP request is sent |
+| `afterResponse` | After each HTTP response is received |
+| `onError` | When a scenario encounters an error |
+
+To attach a hook, add a processor function to `script.config.processor` and push its name to the hook array on every scenario:
+
+```javascript
+// 1. Define the hook function
+script.config.processor = script.config.processor || {};
+script.config.processor.myBeforeRequest = function (req, userContext, events, next) {
+  // req         — the request parameters (url, headers, body, …)
+  // userContext — per-VU state object; add properties here to share between hooks
+  // events      — EventEmitter; use events.emit('counter', name, value) to track metrics
+  // next        — call this when done
+  console.log('About to request:', req.url);
+  return next();
+};
+
+// 2. Attach to every scenario
+script.scenarios.forEach((scenario) => {
+  scenario.beforeRequest = scenario.beforeRequest || [];
+  scenario.beforeRequest.push('myBeforeRequest');
+});
+```
+
+<Note>
+Hook functions in the `beforeRequest` / `afterResponse` style are called once per **request**, whereas `beforeScenario` / `afterScenario` are called once per **VU iteration** (scenario execution).
+</Note>
+
+---
+
+## Emitting custom metrics
+
+Call `events.emit` inside any hook or event handler to record a custom counter or histogram:
+
+```javascript
+// Increment a counter
+events.emit('counter', 'my_plugin.requests_modified', 1);
+
+// Record a histogram value (shown as a summary with percentiles)
+events.emit('histogram', 'my_plugin.processing_time', durationMs);
+```
+
+These metrics appear in Artillery's output and are forwarded to any configured `publish-metrics` destination.
+
+---
+
+## Cleanup
+
+If your plugin opens connections, writes files, or buffers data that needs to be flushed before Artillery exits, export a `cleanup` method:
+
+```javascript
+MyPlugin.prototype.cleanup = function (done) {
+  // flush buffers, close connections, etc.
+  done(null);
+};
+```
+
+Artillery calls `cleanup` before exiting and waits for `done` to be called.
+
+---
+
+## Creating your first plugin
+
+The example below is based on the `artillery-plugin-hello-world` example in the Artillery repository. It logs a configurable greeting before every request and increments a custom counter.
+
+<Steps>
+  <Step title="Scaffold the package">
+
+Create a directory for your plugin. The package name must follow the `artillery-plugin-<name>` convention so Artillery can resolve it automatically.
+
+```bash
+mkdir artillery-plugin-hello-world
+cd artillery-plugin-hello-world
+npm init -y
+```
+
+  </Step>
+  <Step title="Write the plugin module">
+
+Create `index.js`. Export the plugin constructor as `module.exports.Plugin`:
+
+```javascript index.js
+const debug = require('debug')('plugin:hello-world');
+
+module.exports.Plugin = HelloWorldPlugin;
+
+function HelloWorldPlugin(script, events) {
+  // Read this plugin's configuration from the test script
+  const pluginConfig = script.config.plugins['hello-world'];
+  this.greeting = pluginConfig.greeting || 'hello, world';
+
+  debug('target:', script.config.target);
+
+  // Define a beforeRequest hook function in the processor
+  script.config.processor = script.config.processor || {};
+  script.config.processor.helloWorldBeforeRequest = (req, userContext, events, next) => {
+    console.log(this.greeting);
+    events.emit('counter', 'plugins.hello_world.greetings', 1);
+    return next();
+  };
+
+  // Attach the hook to every scenario
+  script.scenarios.forEach((scenario) => {
+    scenario.beforeRequest = scenario.beforeRequest || [];
+    scenario.beforeRequest.push('helloWorldBeforeRequest');
+  });
+
+  return this;
+}
+
+// Optional: clean up before Artillery exits
+HelloWorldPlugin.prototype.cleanup = function (done) {
+  debug('cleaning up');
+  done(null);
+};
+```
+
+  </Step>
+  <Step title="Write a test script">
+
+Create a test script that enables your plugin:
+
+```yaml test.yml
+config:
+  target: "http://asciiart.artillery.io:8080"
+  phases:
+    - arrivalRate: 1
+      duration: 10
+  plugins:
+    hello-world:
+      greeting: "Hello from my plugin!"
+
+scenarios:
+  - flow:
+      - get:
+          url: "/"
+```
+
+  </Step>
+  <Step title="Run the test">
+
+Use `ARTILLERY_PLUGIN_PATH` to tell Artillery where to look for local (not yet published) plugins:
+
+```bash
+ARTILLERY_PLUGIN_PATH=$(pwd)/.. artillery run test.yml
+```
+
+You should see your greeting printed before each request, and a `plugins.hello_world.greetings` counter in the summary output.
+
+  </Step>
+  <Step title="Publish your plugin">
+
+When your plugin is ready to share, publish it to npm:
+
+```bash
+npm publish
+```
+
+Users can then install it:
+
+```bash
+npm install -g artillery-plugin-hello-world
+```
+
+And enable it in any test script:
+
+```yaml
+config:
+  plugins:
+    hello-world:
+      greeting: "Hello!"
+```
+
+  </Step>
+</Steps>
+
+---
+
+## Accessing the Artillery context
+
+Inside worker processes (where `beforeRequest` / `afterResponse` hooks run), Artillery exposes a global `artillery` object with utility methods:
+
+```javascript
+// Log to Artillery's output stream
+global.artillery.log('Something happened');
+
+// Suggest a non-zero exit code
+global.artillery.suggestedExitCode = 1;
+
+// Check the Artillery version
+const major = Number(global.artillery.version.slice(0, 1));
+```
+
+<Warning>
+Some plugin code runs in the main process and some in worker processes. The `global.artillery` object is available in both, but hooks like `beforeRequest` and `afterResponse` are always called in workers. Use `typeof process.env.LOCAL_WORKER_ID !== 'undefined'` to detect the worker context.
+</Warning>
+
+---
+
+## Worker-only vs main-thread-only logic
+
+Artillery v2 runs load generation in worker threads. As a result, some plugin code should run only in workers and some only in the main thread:
+
+```javascript
+function MyPlugin(script, events) {
+  if (typeof process.env.LOCAL_WORKER_ID !== 'undefined') {
+    // This code runs in each worker
+    // Safe to attach beforeRequest / afterResponse hooks here
+    script.scenarios.forEach((scenario) => {
+      scenario.beforeRequest = (scenario.beforeRequest || []).concat('myHook');
+    });
+    script.config.processor.myHook = (req, ctx, events, next) => {
+      events.emit('counter', 'my_plugin.requests', 1);
+      return next();
+    };
+  } else {
+    // This code runs in the main thread
+    // Safe to subscribe to aggregated stats, call beforeExit, etc.
+    global.artillery.ext({
+      ext: 'beforeExit',
+      method: async (data) => {
+        console.log('Test complete. Total VUs:', data.report.counters['vusers.created']);
+      }
+    });
+  }
+}
+```
+
+---
+
+## Distributing your plugin
+
+- Follow the `artillery-plugin-<name>` package naming convention.
+- Document required and optional configuration keys.
+- Export `LEGACY_METRICS_FORMAT: false` if your plugin targets Artillery v2 only.
+- Add `artillery` as a peer dependency in `package.json` so npm warns users if the version is incompatible.
+
+```json package.json
+{
+  "name": "artillery-plugin-hello-world",
+  "version": "1.0.0",
+  "main": "index.js",
+  "peerDependencies": {
+    "artillery": ">=2.0.0"
+  }
+}
+```

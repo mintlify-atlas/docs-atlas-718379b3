@@ -1,0 +1,408 @@
+---
+title: "Scenarios and phases"
+description: "Learn how to model realistic workloads with load phases, control virtual user behavior with scenarios and weights, and use think time, loops, and value captures in Artillery test scripts."
+---
+
+Two concepts drive every Artillery test: **phases** control how many virtual users are created and when, and **scenarios** control what those virtual users actually do. Getting both right lets you accurately model the traffic patterns your system will see in production.
+
+---
+
+## Virtual users
+
+A **virtual user (VU)** is a simulated user created by Artillery. Each VU:
+
+1. Is assigned one scenario from the `scenarios` array (according to weight).
+2. Executes that scenario's `flow` steps from top to bottom.
+3. Terminates when the last step completes.
+
+VUs run concurrently. Artillery tracks `vusers.created`, `vusers.completed`, and `vusers.failed` in its output so you can verify the expected concurrency at any point during a test.
+
+---
+
+## Load phases
+
+The `config.phases` array defines the **load shape** — how Artillery creates VUs over time. Phases execute sequentially; the next phase starts only when the previous one ends.
+
+### Phase fields
+
+| Field | Type | Description |
+|---|---|---|
+| `duration` | number or string | Length of the phase in seconds. Accepts human-readable values: `"2m"`, `"30s"`. |
+| `arrivalRate` | number | New VUs to create per second during this phase. |
+| `rampTo` | number | Ramp `arrivalRate` linearly from its starting value to `rampTo` by the end of `duration`. |
+| `arrivalCount` | number | Total number of VUs to create during this phase, spaced evenly across `duration`. Use this instead of `arrivalRate` when you want an exact total rather than a per-second rate. |
+| `maxVusers` | number | Cap on the number of concurrently active VUs at any moment. New arrivals beyond this cap are skipped (counted as `vusers.skipped`). |
+| `pause` | number or string | Pause test execution for the given duration. No VUs are created during a pause. |
+| `name` | string | Optional label that appears in Artillery's output and reports. |
+
+### Load pattern examples
+
+<Tabs>
+  <Tab title="Constant load">
+    A single phase with a fixed `arrivalRate` produces a steady stream of VUs for the entire test duration. Use this to find the sustained throughput your system can handle.
+
+    ```yaml constant-load.yml
+    config:
+      target: "https://api.example.com"
+      phases:
+        - name: "Steady load"
+          duration: 300
+          arrivalRate: 20
+    ```
+
+    This creates 20 new VUs every second for 5 minutes — 6,000 VUs in total.
+  </Tab>
+
+  <Tab title="Ramp-up">
+    Start low and ramp to a peak. This is the most common pattern for finding the breaking point of a service.
+
+    ```yaml ramp-up.yml
+    config:
+      target: "https://api.example.com"
+      phases:
+        - name: "Warm up"
+          duration: 60
+          arrivalRate: 5
+        - name: "Ramp up"
+          duration: 180
+          arrivalRate: 5
+          rampTo: 100
+        - name: "Peak load"
+          duration: 120
+          arrivalRate: 100
+        - name: "Cool down"
+          duration: 60
+          arrivalRate: 100
+          rampTo: 0
+    ```
+
+    Artillery interpolates the arrival rate linearly across the ramp phase. If `duration` is 180s and `arrivalRate` starts at 5 and `rampTo` is 100, the rate increases by roughly 0.53 VUs/s each second.
+  </Tab>
+
+  <Tab title="Spike test">
+    Simulate a sudden burst of traffic followed by a return to normal. Use this to test auto-scaling and error handling under unexpected load.
+
+    ```yaml spike-test.yml
+    config:
+      target: "https://api.example.com"
+      phases:
+        - name: "Normal load"
+          duration: 60
+          arrivalRate: 10
+        - name: "Spike"
+          duration: 30
+          arrivalRate: 200
+        - name: "Recovery"
+          duration: 60
+          arrivalRate: 10
+    ```
+  </Tab>
+</Tabs>
+
+### Capping concurrency with maxVusers
+
+When scenarios are long-running (for example, WebSocket sessions that hold a connection open for minutes), uncapped arrival rates cause concurrency to grow unboundedly. Use `maxVusers` to prevent this:
+
+```yaml
+config:
+  phases:
+    - duration: 300
+      arrivalRate: 10
+      maxVusers: 50
+```
+
+Once 50 VUs are active, new arrivals are dropped until existing VUs finish. The `vusers.skipped` counter in the output tells you how often this cap was hit.
+
+### Using arrivalCount
+
+`arrivalCount` is useful when you want exactly N VUs to execute during a phase, regardless of how long they run:
+
+```yaml
+config:
+  phases:
+    # Create exactly 500 VUs over 60 seconds (about 8 per second)
+    - name: "Fixed batch"
+      duration: 60
+      arrivalCount: 500
+```
+
+### Human-readable durations
+
+`duration` and `pause` accept any format supported by the [`ms`](https://www.npmjs.com/package/ms) library:
+
+```yaml
+phases:
+  - duration: "5m"    # 5 minutes
+    arrivalRate: 10
+  - pause: "30s"      # 30-second pause
+  - duration: "1h"    # 1 hour
+    arrivalRate: 5
+```
+
+---
+
+## Scenarios
+
+A scenario describes the sequence of steps — HTTP requests, WebSocket messages, waits — that one VU executes. The `scenarios` array can contain any number of scenarios; each VU is assigned exactly one.
+
+### Multiple scenarios and weights
+
+```yaml scenario-weights.yml
+config:
+  target: "http://localhost:3000"
+  phases:
+    - duration: "10m"
+      arrivalRate: 25
+
+scenarios:
+  # ~60% of VUs run this scenario
+  - name: "access_common_route"
+    weight: 6
+    flow:
+      - get:
+          url: "/common"
+
+  # ~30% of VUs run this scenario
+  - name: "access_average_route"
+    weight: 3
+    flow:
+      - get:
+          url: "/average"
+
+  # ~10% of VUs run this scenario
+  - name: "access_rare_route"
+    weight: 1
+    flow:
+      - get:
+          url: "/rare"
+```
+
+The probability that a VU is assigned a given scenario equals that scenario's weight divided by the sum of all weights. In this example: 6/(6+3+1) = 60%, 3/10 = 30%, 1/10 = 10%.
+
+Omitting `weight` defaults it to `1`. All unweighted scenarios have equal probability.
+
+<Tip>
+  Name your scenarios. Named scenarios produce labeled metrics like `vusers.created_by_name.access_common_route` in the output, making it much easier to understand which scenario is causing problems.
+</Tip>
+
+### How flow steps execute
+
+Steps in a `flow` array run **sequentially** — the next step only begins after the previous one completes (including waiting for the response). This models a real user who reads one page before clicking to the next.
+
+```yaml
+scenarios:
+  - name: "Product browsing"
+    flow:
+      - get:
+          url: "/products"           # Step 1: request lands, response received
+      - think: 2                     # Step 2: VU pauses 2 seconds
+      - get:
+          url: "/products/42"        # Step 3: next request
+      - post:
+          url: "/cart"
+          json:
+            productId: 42
+```
+
+### Think time
+
+`think` pauses the VU for a given number of seconds, simulating a user reading a page or filling in a form. Without think time, Artillery fires requests as fast as the server can respond, which rarely reflects real-world usage patterns.
+
+```yaml
+flow:
+  - get:
+      url: "/home"
+  - think: 3        # pause 3 seconds
+  - get:
+      url: "/about"
+  - think: 0.5      # pause 500 milliseconds
+  - get:
+      url: "/contact"
+```
+
+You can add randomness to think time globally using `config.http.defaults.think.jitter`:
+
+```yaml
+config:
+  http:
+    defaults:
+      think:
+        jitter: 20%   # Vary think time by ±20%
+```
+
+### Looping steps
+
+Use `loop` to repeat a block of steps a fixed number of times or over a variable array.
+
+**Fixed count loop:**
+
+```yaml
+flow:
+  - loop:
+      - get:
+          url: "{{ url }}"
+      - think: 1
+    count: 10
+```
+
+**Loop over a CSV field (load all rows):**
+
+```yaml
+config:
+  payload:
+    path: "./urls.csv"
+    fields:
+      - url
+    loadAll: true
+    name: "urls"
+
+scenarios:
+  - flow:
+      - loop:
+          - get:
+              url: "{{ $loopElement }}"
+        over: "urls"
+```
+
+When using `over`, the current element is available as `$loopElement` inside the loop body.
+
+**Conditional loop with `whileTrue`:**
+
+```yaml
+flow:
+  - loop:
+      - function: "checkCondition"
+      - get:
+          url: "/poll"
+    whileTrue: "keepPolling"
+```
+
+`whileTrue` names a function from your `processor` module that returns `true` to continue looping and `false` to stop.
+
+### Capturing values from responses
+
+`capture` extracts a value from a response and stores it as a VU variable for use in later steps.
+
+```yaml
+flow:
+  - post:
+      url: "/auth/login"
+      json:
+        email: "{{ email }}"
+        password: "{{ password }}"
+      capture:
+        - json: "$.data.token"
+          as: "authToken"
+
+  - get:
+      url: "/me"
+      headers:
+        Authorization: "Bearer {{ authToken }}"
+```
+
+You can capture multiple values from the same response:
+
+```yaml
+capture:
+  - json: "$.user.id"
+    as: "userId"
+  - json: "$.user.name"
+    as: "userName"
+  - header: "x-request-id"
+    as: "requestId"
+```
+
+Supported capture sources:
+
+| Source | Example value | Description |
+|---|---|---|
+| `json` | `$.items[0].id` | JSONPath expression evaluated against the parsed response body |
+| `regexp` | `order_id=([A-Z0-9]+)` | Regex capture group matched against the raw response body |
+| `header` | `x-session-id` | Response header value |
+| `xpath` | `//order/@id` | XPath expression for XML responses |
+| `selector` | `.product-title` | CSS selector matched against HTML responses |
+
+<Warning>
+  If a capture expression matches nothing, the variable is set to `undefined`. Subsequent steps that reference it will send a literal `"undefined"` string. Use `strict: true` on the capture to fail the scenario instead:
+
+  ```yaml
+  capture:
+    - json: "$.token"
+      as: "token"
+      strict: true
+  ```
+</Warning>
+
+### beforeScenario and afterScenario hooks
+
+Run JavaScript functions before a scenario begins or after it ends. Hooks fire once per VU per scenario execution.
+
+```yaml
+config:
+  processor: "./processor.js"
+
+scenarios:
+  - name: "Authenticated flow"
+    beforeScenario: "getUser"
+    afterScenario: "releaseUser"
+    flow:
+      - log: "Running as {{ username }}"
+      - get:
+          url: "/dashboard"
+```
+
+```javascript processor.js
+const { Redis } = require('@upstash/redis');
+
+const redis = new Redis({
+  url: process.env.UPSTASH_REDIS_URL,
+  token: process.env.UPSTASH_REDIS_TOKEN
+});
+
+async function getUser(context, _events) {
+  const res = await redis.lpop('users', 1);
+  if (res.length === 0) {
+    throw new Error('No users left in Redis');
+  }
+  context.vars.username = res[0].username;
+  context.vars.password = res[0].password;
+}
+
+function releaseUser(context, events, done) {
+  // Return the user to the pool, log results, etc.
+  return done();
+}
+
+module.exports = { getUser, releaseUser };
+```
+
+Pass an array to run multiple hooks in sequence:
+
+```yaml
+beforeScenario:
+  - "loadUser"
+  - "generateToken"
+```
+
+<Info>
+  `beforeScenario` is the right place to fetch test data that must be unique per VU — for example, popping a user record from a Redis queue. Using a CSV payload gives the same row to multiple concurrent VUs, while `beforeScenario` lets you pop unique records atomically.
+</Info>
+
+---
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Test script structure" icon="file-code" href="/config/test-script">
+    Overview of all config and scenario fields in a single annotated example.
+  </Card>
+  <Card title="Payloads and variables" icon="table" href="/config/payloads-and-variables">
+    Load CSV data, use built-in helpers, and generate dynamic test data.
+  </Card>
+  <Card title="HTTP protocol reference" icon="globe" href="/protocols/http">
+    All HTTP request options: headers, auth, form data, redirects, and more.
+  </Card>
+  <Card title="Custom metrics" icon="gauge" href="/config/custom-metrics">
+    Track counters and histograms from within your scenario hooks.
+  </Card>
+</CardGroup>

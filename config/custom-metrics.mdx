@@ -1,0 +1,361 @@
+---
+title: "Custom metrics"
+description: "Track business-level counters, histograms, and rates from within Artillery test scripts using the events API, and export them to observability platforms with the publish-metrics plugin."
+---
+
+Artillery automatically collects HTTP latencies, response codes, VU counts, and error rates. For richer insight — tracking the number of successful checkouts, measuring queue depths, or recording server-side timings from response headers — you can emit **custom metrics** from any JavaScript hook function.
+
+Custom metrics appear alongside Artillery's built-in metrics in the terminal output and in the JSON output file produced by `artillery run --output`.
+
+---
+
+## How custom metrics work
+
+Every hook function (processor functions called from `beforeScenario`, `afterScenario`, `beforeRequest`, `afterResponse`, and `function` flow steps) receives an `events` EventEmitter as an argument. Emit metric events on this object to register values with Artillery's metrics engine.
+
+```javascript
+function myHook(context, events, done) {
+  events.emit('counter', 'my_counter', 1);
+  events.emit('histogram', 'my_histogram', 42);
+  return done();
+}
+```
+
+Three metric types are supported:
+
+| Event | Arguments | Description |
+|---|---|---|
+| `counter` | `(name, value)` | Increment a named counter by `value`. Artillery accumulates these across the reporting window and shows the total. |
+| `histogram` | `(name, value)` | Record a sample in a named histogram. Artillery computes p50, p95, p99, min, max, and mean. |
+| `rate` | `(name)` | Increment a rate counter by 1. Use this for tracking events per second. |
+
+---
+
+## Tracking custom metrics: a complete example
+
+This example is taken directly from the Artillery source repository. It tracks two custom metrics using an `afterResponse` hook:
+
+- A **counter** for the number of pets created.
+- A **histogram** of the server-side creation latency, read from the `Server-Timing` response header.
+
+<CodeGroup>
+
+```yaml custom-metrics.yml
+config:
+  target: "http://localhost:3000"
+  processor: "./metrics.js"
+  phases:
+    - arrivalRate: 25
+      duration: 60
+
+scenarios:
+  - afterResponse: "trackPets"
+    flow:
+      - post:
+          url: "/pets"
+          json:
+            species: "pony"
+            name: "Tiki"
+```
+
+```javascript metrics.js
+module.exports = { trackPets };
+
+function trackPets(_req, res, _context, events, done) {
+  // Increment the 'pets_created' counter by 1 after every response.
+  events.emit('counter', 'pets_created', 1);
+
+  // Read the server-side latency from the Server-Timing header
+  // and record it in a histogram named 'pet_creation_latency'.
+  const latency = parseServerTimingLatency(
+    res.headers['server-timing'],
+    'pets'
+  );
+  events.emit('histogram', 'pet_creation_latency', latency);
+
+  return done();
+}
+
+function parseServerTimingLatency(header, timingMetricName) {
+  const serverTimings = header.split(',');
+
+  for (const timing of serverTimings) {
+    const timingDetails = timing.split(';');
+    if (timingDetails[0] === timingMetricName) {
+      return parseFloat(timingDetails[1].split('=')[1]);
+    }
+  }
+}
+```
+
+</CodeGroup>
+
+Run the test:
+
+```bash
+artillery run custom-metrics.yml
+```
+
+---
+
+## Hook function signatures
+
+Different hooks receive slightly different arguments. The `events` parameter is always present.
+
+**`function` flow step, `beforeScenario`, `afterScenario`:**
+
+```javascript
+function myFunction(context, events, done) {
+  events.emit('counter', 'my_event', 1);
+  return done();
+}
+
+// Or with async/await (omit the `done` parameter):
+async function myFunction(context, events) {
+  events.emit('counter', 'my_event', 1);
+}
+```
+
+**`beforeRequest`:**
+
+```javascript
+function beforeRequest(requestParams, context, events, next) {
+  events.emit('counter', 'requests_started', 1);
+  return next();
+}
+```
+
+**`afterResponse`:**
+
+```javascript
+function afterResponse(requestParams, response, context, events, done) {
+  if (response.statusCode === 200) {
+    events.emit('counter', 'successful_responses', 1);
+  }
+  events.emit('histogram', 'response_size_bytes', response.body.length);
+  return done();
+}
+```
+
+---
+
+## Emitting metrics from different hooks
+
+### Counter from afterResponse
+
+Count specific response outcomes — for example, the rate of successful checkouts separate from general HTTP 200 responses:
+
+```yaml
+config:
+  processor: "./processor.js"
+
+scenarios:
+  - flow:
+      - post:
+          url: "/checkout"
+          json:
+            cartId: "{{ cartId }}"
+          afterResponse: "trackCheckoutResult"
+```
+
+```javascript processor.js
+module.exports = { trackCheckoutResult };
+
+function trackCheckoutResult(_req, res, _context, events, done) {
+  const body = JSON.parse(res.body);
+
+  if (res.statusCode === 200 && body.status === 'confirmed') {
+    events.emit('counter', 'checkouts.confirmed', 1);
+  } else if (res.statusCode === 200 && body.status === 'pending') {
+    events.emit('counter', 'checkouts.pending', 1);
+  } else {
+    events.emit('counter', 'checkouts.failed', 1);
+  }
+
+  return done();
+}
+```
+
+### Histogram from beforeScenario
+
+Measure how long it takes to fetch test data from an external source:
+
+```javascript processor.js
+module.exports = { loadUserData };
+
+async function loadUserData(context, events) {
+  const start = Date.now();
+  const user = await fetchUniqueUser();
+  const elapsed = Date.now() - start;
+
+  context.vars.userId = user.id;
+  context.vars.email = user.email;
+
+  // Record the data-fetch latency so you can see if it's affecting test accuracy
+  events.emit('histogram', 'setup.user_fetch_latency_ms', elapsed);
+}
+```
+
+### Counter from a function flow step
+
+Call a `function` step mid-flow to emit metrics based on business logic:
+
+```yaml
+scenarios:
+  - flow:
+      - get:
+          url: "/inventory/{{ productId }}"
+      - function: "checkStockLevel"
+      - post:
+          url: "/cart"
+          json:
+            productId: "{{ productId }}"
+```
+
+```javascript processor.js
+module.exports = { checkStockLevel };
+
+function checkStockLevel(context, events, done) {
+  const stock = context.vars.lastResponse?.stockLevel ?? 0;
+
+  if (stock === 0) {
+    events.emit('counter', 'inventory.out_of_stock', 1);
+  } else if (stock < 10) {
+    events.emit('counter', 'inventory.low_stock', 1);
+  } else {
+    events.emit('counter', 'inventory.in_stock', 1);
+  }
+
+  return done();
+}
+```
+
+---
+
+## How custom metrics appear in output
+
+Artillery prints a metrics summary at the end of every reporting interval (default: every 30 seconds) and at the end of the test. Custom metrics appear in the same output, grouped by type.
+
+```
+--------------------------------
+Summary report @ 14:23:05(+0000)
+--------------------------------
+
+http.request_rate: ....................... 25/sec
+http.response_time:
+  min: ..................................... 12
+  max: ..................................... 487
+  median: .................................. 38
+  p95: ..................................... 210
+  p99: ..................................... 401
+
+pets_created: .............................. 1500
+pet_creation_latency:
+  min: ..................................... 8
+  max: ..................................... 495
+  median: .................................. 42
+  p95: ..................................... 198
+  p99: ..................................... 380
+
+vusers.created: ............................ 1500
+vusers.completed: .......................... 1498
+vusers.failed: ............................. 2
+```
+
+Custom counters display as totals for the reporting period. Custom histograms display the same statistical summary (min, max, median, p95, p99) as built-in latency metrics.
+
+---
+
+## Exporting custom metrics to observability platforms
+
+The `publish-metrics` plugin forwards all metrics — including custom ones — to external systems. Configure it once in `config.plugins` and both built-in and custom metrics flow to your observability platform automatically.
+
+```yaml
+config:
+  target: "https://api.example.com"
+  processor: "./metrics.js"
+  plugins:
+    publish-metrics:
+      - type: datadog
+        apiKey: "{{ $env.DD_API_KEY }}"
+        prefix: "myapp.loadtest"
+        tags:
+          - "env:production"
+          - "team:backend"
+  phases:
+    - arrivalRate: 25
+      duration: 60
+
+scenarios:
+  - afterResponse: "trackPets"
+    flow:
+      - post:
+          url: "/pets"
+          json:
+            species: "pony"
+            name: "Tiki"
+```
+
+Supported destinations include:
+
+| Type | Config value |
+|---|---|
+| Datadog | `datadog` |
+| StatsD / InfluxDB | `statsd` or `influxdb-statsd` |
+| Prometheus (push gateway) | `prometheus` |
+| New Relic | `newrelic` |
+| Honeycomb | `open-telemetry` |
+| Dynatrace | `dynatrace` |
+| Splunk | `splunk` |
+| AWS CloudWatch | `cloudwatch` |
+
+<Note>
+  `publish-metrics` ships with Artillery and does not need to be installed separately. Configure the appropriate type and credentials for your platform. See [Publish metrics plugin](/plugins/publish-metrics) for full configuration options.
+</Note>
+
+### Prefixes and tags
+
+Most reporters support a `prefix` that is prepended to every metric name and `tags` for filtering in your observability tool:
+
+```yaml
+publish-metrics:
+  - type: datadog
+    apiKey: "{{ $env.DD_API_KEY }}"
+    prefix: "ecommerce.loadtest"
+    tags:
+      - "scenario:checkout"
+      - "env:staging"
+```
+
+Your custom `pets_created` counter would appear in Datadog as `ecommerce.loadtest.pets_created`.
+
+---
+
+## Best practices
+
+**Name metrics deliberately.** Use a consistent naming convention such as `domain.action.outcome` (for example, `payments.checkout.confirmed`). This makes dashboards easier to build and metrics easier to find.
+
+**Keep hooks fast.** The time spent in `afterResponse` and similar hooks adds to the VU's execution time and can affect latency measurements. Avoid synchronous I/O in hooks.
+
+**Use histograms for latency, counters for events.** Histograms are appropriate when you want percentiles (p95, p99). Counters are appropriate for totals and rates.
+
+**Separate test infrastructure metrics from business metrics.** Emit a counter for `users.fetched_from_redis` if you pull data from Redis in `beforeScenario`. This lets you spot data-layer overhead that is inflating your test's VU session times.
+
+---
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Publish metrics plugin" icon="chart-bar" href="/plugins/publish-metrics">
+    Configure exporters for Datadog, Prometheus, New Relic, and more.
+  </Card>
+  <Card title="Payloads and variables" icon="table" href="/config/payloads-and-variables">
+    Use processor functions alongside CSV payloads and built-in helpers.
+  </Card>
+  <Card title="Scenarios and phases" icon="chart-line" href="/config/scenarios-and-phases">
+    Model realistic workloads and use beforeScenario/afterScenario hooks.
+  </Card>
+  <Card title="Writing plugins" icon="plug" href="/plugins/writing-plugins">
+    Package reusable metric-tracking logic as an Artillery plugin.
+  </Card>
+</CardGroup>

@@ -1,0 +1,397 @@
+---
+title: "Run tests on AWS Fargate"
+description: "Run Artillery distributed load tests on AWS Fargate (ECS) for long-duration tests, higher memory requirements, and custom container runtimes."
+---
+
+AWS Fargate runs Artillery workers as ECS tasks in fully managed containers. Unlike Lambda, Fargate containers have no execution time limit, support more memory, and can run any workload that fits in a Docker container — including Playwright browser-based tests.
+
+## When to use Fargate vs Lambda
+
+| | Lambda | Fargate |
+|---|---|---|
+| Test duration | Up to 15 min | Unlimited |
+| Max memory per worker | 10 GB | 30 GB (16 vCPU config) |
+| Startup time | ~10–30 s | ~60–120 s |
+| Playwright support | Limited | Yes |
+| Cost model | Per GB-second | Per vCPU-hour + memory-hour |
+
+Use Fargate when:
+- Your test needs to run longer than 15 minutes.
+- You need more than 10 GB of memory per worker (e.g., Playwright tests with many browser contexts).
+- You want worker logs to persist in CloudWatch without extra configuration.
+- You need a predictable, always-warm runtime (no cold start concerns).
+
+## How it works
+
+1. Artillery uploads your test bundle (script + dependencies) to an S3 bucket (`artilleryio-test-data-<account-id>`).
+2. It creates (or reuses) an ECS cluster named `artilleryio-cluster` and registers a task definition with the Artillery worker image.
+3. It creates a FIFO SQS queue and launches the requested number of ECS tasks using `RunTask`.
+4. Workers download the bundle from S3, run the Artillery test, and stream metrics to the coordinator via SQS.
+5. When all workers finish, Artillery stops any running tasks, deregisters the task definition, and deletes the SQS queue.
+
+## Prerequisites
+
+- Artillery installed globally: `npm install -g artillery`
+- AWS credentials configured (see [Credentials](#aws-credentials))
+- The IAM principal must have the [required permissions](#iam-permissions)
+
+## Quick start
+
+```bash
+# 1 worker in us-east-1 (default)
+artillery run --platform aws:ecs my-test.yml
+
+# 10 workers in eu-west-1
+artillery run:fargate --count 10 --region eu-west-1 my-test.yml
+```
+
+The `run:fargate` alias and `run:ecs` alias are equivalent to `run --platform aws:ecs`.
+
+## Setup
+
+<Steps>
+  <Step title="Install Artillery">
+    ```bash
+    npm install -g artillery
+    ```
+  </Step>
+
+  <Step title="Configure AWS credentials">
+    Artillery uses the standard AWS SDK credential chain. Any of these work:
+
+    <Tabs>
+      <Tab title="Environment variables">
+        ```bash
+        export AWS_ACCESS_KEY_ID=AKIA...
+        export AWS_SECRET_ACCESS_KEY=...
+        export AWS_REGION=us-east-1
+        ```
+      </Tab>
+      <Tab title="~/.aws/credentials">
+        ```ini
+        [default]
+        aws_access_key_id = AKIA...
+        aws_secret_access_key = ...
+        region = us-east-1
+        ```
+      </Tab>
+      <Tab title="IAM role (EC2 / CI)">
+        Attach the required IAM policy to the instance profile, ECS task role,
+        or GitHub Actions OIDC role. No explicit credentials needed.
+      </Tab>
+    </Tabs>
+  </Step>
+
+  <Step title="Attach the required IAM policy">
+    The IAM principal running Artillery needs broad ECS, SQS, S3, SSM, and IAM
+    permissions scoped to Artillery-managed resources. A CloudFormation template
+    that creates the exact required role is included at:
+
+    ```
+    packages/artillery/lib/platform/aws/iam-cf-templates/aws-iam-fargate-cf-template.yml
+    ```
+
+    Deploy it with:
+
+    ```bash
+    aws cloudformation deploy \
+      --template-file aws-iam-fargate-cf-template.yml \
+      --stack-name artillery-fargate-role \
+      --capabilities CAPABILITY_NAMED_IAM
+    ```
+  </Step>
+
+  <Step title="Run your first distributed test">
+    ```bash
+    artillery run --platform aws:ecs \
+      --count 5 \
+      my-test.yml
+    ```
+
+    Artillery prints setup progress and then streams aggregated metrics:
+
+    ```
+    Checking AWS connectivity...
+    Checking cluster...
+    Preparing launch platform...
+      Account:     123456789012
+      Region:      us-east-1
+      Count:       5
+      Cluster:     artilleryio-cluster
+      Launch type: ecs:fargate (On-demand)
+
+    Launching workers...
+    Waiting for Fargate...
+    All workers started...
+    Workers are running, waiting for reports...
+    ```
+  </Step>
+</Steps>
+
+## AWS credentials
+
+Artillery resolves credentials using the AWS SDK v3 default credential provider chain:
+
+1. `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` environment variables
+2. `~/.aws/credentials` and `~/.aws/config` (supports `AWS_PROFILE`)
+3. EC2 instance metadata service (IMDS)
+4. ECS task role credentials
+5. SSO credentials from `aws sso login`
+
+## IAM permissions
+
+The principal running `artillery run --platform aws:ecs` needs the following permissions. The CloudFormation template (`aws-iam-fargate-cf-template.yml`) creates a role with exactly these permissions.
+
+<Tabs>
+  <Tab title="IAM / ECS">
+    ```json
+    {
+      "Statement": [
+        {
+          "Sid": "CreateOrGetECSRole",
+          "Effect": "Allow",
+          "Action": ["iam:CreateRole", "iam:GetRole", "iam:AttachRolePolicy", "iam:PassRole"],
+          "Resource": "arn:aws:iam::<account>:role/artilleryio-ecs-worker-role"
+        },
+        {
+          "Sid": "CreateECSPolicy",
+          "Effect": "Allow",
+          "Action": ["iam:CreatePolicy"],
+          "Resource": "arn:aws:iam::<account>:policy/artilleryio-ecs-worker-policy"
+        },
+        {
+          "Sid": "ECSPermissionsGeneral",
+          "Effect": "Allow",
+          "Action": [
+            "ecs:ListClusters", "ecs:CreateCluster",
+            "ecs:RegisterTaskDefinition", "ecs:DeregisterTaskDefinition"
+          ],
+          "Resource": "*"
+        },
+        {
+          "Sid": "ECSPermissions",
+          "Effect": "Allow",
+          "Action": [
+            "ecs:DescribeTasks", "ecs:ListTasks", "ecs:RunTask",
+            "ecs:StopTask", "ecs:DescribeTaskDefinition"
+          ],
+          "Resource": "*"
+        }
+      ]
+    }
+    ```
+  </Tab>
+  <Tab title="S3 / SQS / SSM">
+    ```json
+    {
+      "Statement": [
+        {
+          "Sid": "SQSPermissions",
+          "Effect": "Allow",
+          "Action": ["sqs:*"],
+          "Resource": "arn:aws:sqs:*:<account>:artilleryio*"
+        },
+        {
+          "Sid": "S3Permissions",
+          "Effect": "Allow",
+          "Action": [
+            "s3:CreateBucket", "s3:DeleteObject", "s3:GetObject",
+            "s3:PutObject", "s3:ListBucket",
+            "s3:GetLifecycleConfiguration", "s3:PutLifecycleConfiguration"
+          ],
+          "Resource": [
+            "arn:aws:s3:::artilleryio-test-data-*",
+            "arn:aws:s3:::artilleryio-test-data-*/*"
+          ]
+        },
+        {
+          "Sid": "SSMPermissions",
+          "Effect": "Allow",
+          "Action": [
+            "ssm:PutParameter", "ssm:GetParameter",
+            "ssm:GetParameters", "ssm:DeleteParameter",
+            "ssm:DescribeParameters", "ssm:GetParametersByPath"
+          ],
+          "Resource": "arn:aws:ssm:*:<account>:parameter/artilleryio/*"
+        }
+      ]
+    }
+    ```
+  </Tab>
+  <Tab title="Networking (EC2)">
+    ```json
+    {
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Action": [
+            "ec2:DescribeRouteTables",
+            "ec2:DescribeVpcs",
+            "ec2:DescribeSubnets"
+          ],
+          "Resource": "*"
+        }
+      ]
+    }
+    ```
+    These permissions are needed so Artillery can auto-discover public subnets in
+    your default VPC when you do not provide `--subnet-ids` explicitly.
+  </Tab>
+</Tabs>
+
+<Note>
+  Artillery also creates an ECS worker task role (`artilleryio-ecs-worker-role`)
+  on first run. This role gives containers access to SQS, S3, SSM, CloudWatch
+  Logs, and ECR. Artillery creates it automatically when `iam:CreateRole` is
+  available.
+</Note>
+
+## Platform options
+
+Pass options with `--platform-opt key=value` when using `artillery run --platform aws:ecs`, or use the equivalent shorthand flags with `artillery run:fargate`.
+
+| Option / Flag | Default | Description |
+|---|---|---|
+| `--platform-opt region=` / `-r` | `us-east-1` | AWS region |
+| `--count` | `1` | Number of Fargate worker tasks |
+| `--cluster` | `artilleryio-cluster` | ECS cluster name |
+| `--subnet-ids` | _(auto-discovered)_ | Comma-separated VPC subnet IDs |
+| `--security-group-ids` | _(none)_ | Comma-separated security group IDs |
+| `--cpu` | `4` (4096 units) | vCPU per worker (1–16 or 256–16384 units) |
+| `--memory` | `8` (8192 MiB) | Memory per worker in GB (1–120) or MiB |
+| `--launch-type` | `ecs:fargate` | `ecs:fargate` or `ecs:ec2` |
+| `--spot` | `false` | Use Fargate Spot capacity |
+| `--task-role-name` | `artilleryio-ecs-worker-role` | Custom IAM task role name or ARN |
+| `--packages` | _(none)_ | Path to `package.json` for custom test dependencies |
+| `--secret` | _(none)_ | SSM parameter name(s) to expose as env vars in workers |
+| `--max-duration` | _(none)_ | Maximum test run wall-clock duration (e.g. `2h`, `30m`) |
+| `--no-assign-public-ip` | `false` | Disable public IP assignment (requires NAT gateway) |
+| `--task-ephemeral-storage` | _(AWS default)_ | Ephemeral storage in GiB for worker tasks |
+| `--container-dns-servers` | _(none)_ | Comma-separated custom DNS servers for workers |
+
+### Supported regions
+
+Fargate supports the following regions:
+
+```
+us-east-1, us-east-2, us-west-1, us-west-2,
+us-gov-east-1, us-gov-west-1,
+ca-central-1,
+eu-west-1, eu-west-2, eu-west-3, eu-central-1, eu-north-1,
+ap-south-1, ap-east-1, ap-northeast-1, ap-northeast-2,
+ap-southeast-1, ap-southeast-2,
+me-south-1, il-central-1,
+sa-east-1,
+cn-north-1, cn-northwest-1
+```
+
+## Examples
+
+```bash
+# 20 workers in ap-southeast-1
+artillery run:fargate --region ap-southeast-1 --count 20 my-test.yml
+
+# Fargate Spot for cost savings
+artillery run:fargate --count 10 --spot my-test.yml
+
+# Use ecs:ec2 launch type with a specific cluster
+artillery run --platform aws:ecs \
+  --launch-type ecs:ec2 \
+  --cluster my-ecs-cluster \
+  --count 5 \
+  my-test.yml
+
+# Set custom CPU and memory
+artillery run:fargate \
+  --cpu 8 \
+  --memory 16 \
+  --count 10 \
+  my-test.yml
+
+# Run inside a private VPC (no public IP assigned)
+artillery run:fargate \
+  --subnet-ids subnet-private1,subnet-private2 \
+  --security-group-ids sg-artillery \
+  --no-assign-public-ip \
+  --count 10 \
+  my-test.yml
+
+# Expose an SSM parameter as an env var inside workers
+artillery run:fargate \
+  --secret DB_PASSWORD \
+  --count 5 \
+  my-test.yml
+```
+
+The `--secret` flag looks up the SSM parameter at
+`/artilleryio/<SECRET_NAME>` in the test region and injects it as an
+environment variable into each worker container.
+
+## Fargate resource configuration
+
+Fargate has specific valid CPU/memory combinations. The `--cpu` flag accepts vCPU count (1–16) or CPU units (256–16384):
+
+| vCPU | Valid memory options |
+|------|---------------------|
+| 0.25 | 512 MiB, 1–2 GB |
+| 0.5 | 1–4 GB |
+| 1 | 2–8 GB |
+| 2 | 4–16 GB |
+| 4 (default) | 8–30 GB |
+| 8 | 16–60 GB |
+| 16 | 32–120 GB |
+
+If you specify an invalid combination, Artillery reports the error before launching any tasks.
+
+## Networking
+
+By default, Fargate workers run in your account's default VPC and are assigned public IPs so they can reach S3, SQS, and your target. If you don't provide `--subnet-ids`, Artillery automatically discovers public subnets in the default VPC using the EC2 API.
+
+For workers in private subnets:
+1. Provide `--subnet-ids` pointing to private subnets.
+2. Add `--no-assign-public-ip`.
+3. Ensure the subnets have a NAT gateway route so workers can reach AWS service endpoints.
+
+## Custom task dependencies
+
+If your test scripts use custom Node.js modules, provide a `package.json` listing them:
+
+```bash
+artillery run:fargate \
+  --packages ./package.json \
+  --count 10 \
+  my-test.yml
+```
+
+Artillery uploads the `package.json` to S3 alongside the test bundle, and workers run `npm install` before executing the test.
+
+## Advanced launch configuration
+
+Use `--launch-config` to pass a JSON object that overrides ECS task parameters:
+
+```bash
+artillery run:fargate \
+  --launch-config '{"ulimits": [{"name": "nofile", "softLimit": 65536, "hardLimit": 65536}]}' \
+  --count 10 \
+  my-test.yml
+```
+
+## Worker logs
+
+Fargate workers write logs to CloudWatch Logs under the log group `artilleryio-log-group/<cluster-name>`. Logs are retained for 180 days by default (configurable with `ARTILLERY_LOGGROUP_RETENTION_DAYS`).
+
+To view logs during a test:
+
+```bash
+aws logs tail artilleryio-log-group/artilleryio-cluster --follow
+```
+
+## Recording results to Artillery Cloud
+
+```bash
+artillery run:fargate \
+  --count 10 \
+  --record \
+  --key $ARTILLERY_CLOUD_API_KEY \
+  my-test.yml
+```
